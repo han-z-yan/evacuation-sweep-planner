@@ -1,0 +1,5 @@
+units,starts,H,T_s,method
+1,EW,1.286,1140.4,exhaustive
+2,"EW, EE",0.736,577.4,exhaustive
+3,"EW, EW, EE",0.558,391.9,heuristic
+4,"EW, EW, EE, EE",0.499,328.9,heuristic

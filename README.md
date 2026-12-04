@@ -1,0 +1,61 @@
+# Evacuation sweep model
+
+Code and notes for the MAT690 project on HiMCM 2025 Problem A.
+
+## Run it
+
+```
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+python sweep_model.py
+```
+
+You should see `All tests passed.`, then tables, then `Saved tables and charts to output/`. Compare `output/` with `expected_output/`.
+
+Add `--show` to open the charts in windows.
+
+### Sweep model (start here)
+
+```
+python basic_model.py
+```
+
+See it in a browser:
+
+```
+.venv/bin/streamlit run visualizer.py
+```
+
+The page opens at http://localhost:8501. Stop it with Ctrl+C in the terminal.
+
+- **Sidebar:** the scenario. Building, goal (least harm or fastest), team size and whether they split up, hazard room and smoke. "More settings" holds entrances, start delay, planning method and animation speed.
+- **Plan:** headline numbers, the floor plan with numbered stops (press Play to watch the sweep; rooms turn yellow while searched and green once cleared), each firefighter's steps in words, a timeline, and room and route tables.
+- **Team size:** the best plan for 1, 2, 3… firefighters and the group's 10% rule.
+- **Smoke** and **Sensitivity:** how smoke and each parameter change H and T.
+- **Building:** the building check, the drawing with point names, and editable tables.
+- **Parameters:** all placeholder values, editable.
+- **Export:** CSV tables, report-style PNG charts, the animation as one HTML file, the building workbook, a Markdown summary, or everything as a zip.
+
+**New building:** download the template from the sidebar. It is Figure 1, with a "how to fill in" tab. Fill in the three tabs (nodes, edges, rooms), upload it, and check the Building check tab.
+
+Plans sweeps for Figure 1 and any uploaded building (several floors, room types and occupants), minimizing harm (urgent rooms first), then time. Also finds the best number of firefighters. You should see `All basic-model tests passed.`, then tables, then `Saved tables and charts to output_basic/`. The math is in `docs/basic_model.md`.
+
+## Use it in Colab instead
+
+Upload `sweep_model.ipynb` at colab.research.google.com and choose Runtime, then Run all.
+
+## Where things are
+
+- `CLAUDE.md`: project context for Claude Code. Start here.
+- `docs/basic_model.md`: the basic model, its hand solution and results.
+- `docs/model.md`: the full model's formulas and the Figure 1 hand solution.
+- `docs/report_plan.md`: report outline, page budget, schedule.
+- `docs/tasks.md`: who does what.
+- `docs/sources.md`: sources for the parameters.
+- `docs/app_brief.md`: the app to build.
+- `AI_LOG.md`: log of AI use for the AI Use Statement.
+- `data/`: sample buildings and placeholder parameters.
+- `reference/`: problem statement, course expectations, example papers.
+
+All parameter values are placeholders until Person 1 freezes the parameters sheet.

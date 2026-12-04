@@ -1,0 +1,36 @@
+# AI use log
+
+For the AI Use Statement. Add a row for every piece of AI work, as it happens. The last column is the important one: the course requires the group to evaluate and verify AI output, not just accept it.
+
+| Date | Tool | What was asked | What it produced | How it was checked, and what the group changed or rejected |
+|---|---|---|---|---|
+| Dec 2 | Claude (chat) | Compare HiMCM 2025 Problems A and B against the grading rubric and recommend one | A recommendation for Problem A, with two solution pathways for each problem | Group chose A. To add: the group's own reasons |
+| Dec 2 | Claude (chat) | What to research and what math to learn | A research list, six math topics, and a schedule | To add |
+| Dec 3 | Claude (chat) | Read two example papers and outline the report | Report outline, page budget, first-pass source bank of 21 rows | Claude opened about half the sources; the rest are search summaries. Group must open every source. To add: which rows were confirmed or replaced |
+| Dec 3 | Claude (chat) | A model that puts search and rescue first | The two-algorithm design: Scenario Builder and Sweep Planner, two passes | Group approved it on Dec 3. To add: any changes |
+| Dec 3 | Claude (chat) | Split the work among five people, with detailed steps | Task lists per person, including placeholder parameter values | Placeholders are flagged as assumed. To add: values Person 1 replaced |
+| Dec 3 | Claude (chat) | Apply Dr. Schofer's answers on format | Updated page budget and tasks; Chicago citation patterns | To add |
+| Dec 4 | Claude (chat) | Do the Person 2 math | Formula sheet with unit checks and worked examples; Figure 1 hand solution for three strategies; ordering-rule proof; lower bounds | Claude checked the formulas numerically. To add: which derivations each member redid by hand |
+| Dec 4 | Claude (chat) | Write the Person 3 code | `sweep_model.py` and `sweep_model.ipynb`: both algorithms, tests, charts, stress test, sensitivity | Code reproduces the three hand formulas; heuristic compared with exhaustive search on 25 random cases. To add: the group's own test runs |
+| Dec 4 | Claude (chat) | Package the project for Claude Code | This folder, including `CLAUDE.md` and the app brief | To add |
+| Dec 4 | Claude Code (Opus 5.5) | Set up Python and run the existing model | A `.venv` with the four packages; ran `sweep_model.py` | Tests passed; `output/` matched `expected_output/` except rounding at the 13th decimal in `sensitivity.csv` |
+| Dec 4 | Claude Code (Opus 5.5) | Narrow the scope to the problem's basic scenario (two firefighters, Figure 1), including smoke | `basic_model.py` and `docs/basic_model.md`: walking and room times, smoke effects, every-plan search, split-up vs stay-together, smoke and what-if tables and charts; hand proof that T = 24/u + 3c is optimal | Six tests compare the code with hand formulas; the every-plan search found nothing better than the hand answer. To add: the group redoes the proof and the clear-air and dense-smoke numbers by hand |
+| Dec 4 | Claude Code (Opus 5.5) | A visualizer for the basic model, and a way to import building layouts | `visualizer.py` (Streamlit page: animated plan, smoke and what-if charts, building check with editable tables, exports); layout format A with a template workbook; `check_building()`; replay functions for the animation | Tests 7 and 8 added; page loaded without errors at several settings and gave the hand-formula values (146.7, 263.3, 306.7 s); animation checked by eye against the routes table; a deliberately broken workbook gave the expected messages. To add: the group's own check |
+| Dec 4 | Claude Code (Opus 5.5) | Add five approved features: stairs and floors, room types and occupants, a fast method for big buildings, best number of firefighters and starts, and a harm score as the goal | Rewrote `basic_model.py` and `docs/basic_model.md`; updated `visualizer.py`; a two-floor test building | 15 tests against hand answers (stairs, urgency, hazard distances, split-by-end harm H = 0.518, Smith's rule, 10% rule). Fast method matched trying every plan in 120 of 120 random cases. Visualizer checked in the browser on both buildings. To add: the group redoes the harm and stair hand answers |
+| Dec 4 | Claude Code (Opus 5.5) | Make the visualizer's interface much better | Redesigned `visualizer.py` (display only, no model changes): scenario header, tidier sidebar, cleaner map with numbered stops and auto floor layout, a plan-in-words panel, interactive charts, readable tables, Parameters and Export tabs | Ran every scenario with no errors; checked each tab and the animation in the browser at a laptop window size; the numbers match the model's command-line output |
+
+## Modeling choices Claude made that the group must accept, change or reject
+
+Listed in `docs/model.md` under "Choices to confirm". Record each decision here with the date and the reason.
+
+| Choice | Decision | Date | Reason |
+|---|---|---|---|
+| Random-search detection as baseline | | | |
+| Thorough check waits for the quick look | | | |
+| No second visit when already below the threshold | | | |
+| A pair searches twice as fast | | | |
+| Occupancy chance capped at 0.99 | | | |
+| Expected rescue time added after each quick look | | | |
+| Finish time includes walking to an exit | | | |
+| Occupants leave independently | | | |
+| Minutes until unsurvivable by distance | | | |

@@ -1,0 +1,6 @@
+pandas
+networkx
+matplotlib
+openpyxl
+streamlit
+plotly
