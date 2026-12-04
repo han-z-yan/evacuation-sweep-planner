@@ -1,5 +1,7 @@
 # Evacuation sweep model
 
+**Team guide (how to use it, and all the math):** [docs/Sweep_Planner_Guide.pdf](docs/Sweep_Planner_Guide.pdf)
+
 Code and notes for the MAT690 project on HiMCM 2025 Problem A.
 
 ## Run it
@@ -59,3 +61,5 @@ Upload `sweep_model.ipynb` at colab.research.google.com and choose Runtime, then
 - `reference/`: problem statement, course expectations, example papers.
 
 All parameter values are placeholders until Person 1 freezes the parameters sheet.
+
+The `reference/` folder (problem statement, example papers, course expectations) is not in the public repo because those documents are copyrighted or course-internal.

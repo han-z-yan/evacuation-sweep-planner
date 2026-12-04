@@ -442,6 +442,8 @@ def line_chart(x, series, title, xlabel, ylabel, height=300, mark_x=None, highli
     base_layout(fig, height, title)
     fig.update_layout(showlegend=len(series) > 1, legend=dict(orientation="h", y=-0.28, x=0),
                       xaxis_title=xlabel, yaxis_title=ylabel, yaxis_rangemode="tozero")
+    if all(float(v).is_integer() for v in x) and len(x) < 12:
+        fig.update_xaxes(dtick=1)  # whole numbers only, e.g. numbers of firefighters
     return fig
 
 
