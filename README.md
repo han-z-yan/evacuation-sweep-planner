@@ -39,6 +39,8 @@ The page opens at http://localhost:8501. Stop it with Ctrl+C in the terminal.
 - **Parameters:** all placeholder values, editable.
 - **Export:** CSV tables, report-style PNG charts, the animation as one HTML file, the building workbook, a Markdown summary, or everything as a zip.
 
+**Built-in examples:** the sidebar also offers five "Realistic scenario" buildings from `examples.py` (daycare, school wing, office and labs, warehouse, 10-story office tower). They are made-up layouts with typical sizes, not buildings 2 and 3. For buildings over 20 rooms the Team size, Smoke and Sensitivity tabs wait for a switch, because they re-plan many times.
+
 **New building:** download the template from the sidebar. It is Figure 1, with a "how to fill in" tab. Fill in the three tabs (nodes, edges, rooms), upload it, and check the Building check tab.
 
 Plans sweeps for Figure 1 and any uploaded building (several floors, room types and occupants), minimizing harm (urgent rooms first), then time. Also finds the best number of firefighters. You should see `All basic-model tests passed.`, then tables, then `Saved tables and charts to output_basic/`. The math is in `docs/basic_model.md`.

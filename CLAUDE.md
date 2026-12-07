@@ -20,11 +20,13 @@ A five-person high-school modeling project for MAT690 Mathematical Modeling (Dr.
 
 Work on **`basic_model.py`** (write-up `docs/basic_model.md`), not the full two-pass model, which stays untouched as a source for later extensions. The group has been told.
 
-Built and approved by the user on Dec 4: (1) stairs and multiple floors, (2) room types and occupants, (3) a fast method for big buildings (greedy + small changes + restarts, with lower bounds), (4) the best number of firefighters and starting points with the group's 10% rule, (5) a harm score: the goal is **minimize harm H, then T**. Not yet chosen: redundancy (second check), hazard extensions (spreading fire, communication failure), sensors. **Ask the user before adding features**: they approve the feature list first.
+Built and approved by the user on Dec 4: (1) stairs and multiple floors, (2) room types and occupants, (3) a fast method for big buildings (greedy + small changes + restarts, with lower bounds), (4) the best number of firefighters and starting points with the group's 10% rule, (5) a harm score: the goal is **minimize harm H, then T**. Added Dec 7 (approved by the user): (6) carrying out people who cannot leave on their own, as an expected round-trip time per room (`carry=True` by default). Not yet chosen: redundancy (second check), hazard extensions (spreading fire, communication failure), sensors. **Ask the user before adding features**: they approve the feature list first.
 
-Run: `python basic_model.py` (15 tests, then tables and charts to `output_basic/`, a few seconds). A correct run prints `All basic-model tests passed.` and `Figure 1, clear air: fastest T = 146.7 s; least harm H = 0.518 with T = 146.7 s; together T = 183.3 s`.
+Run: `python basic_model.py` (17 tests, then tables and charts to `output_basic/`, a few seconds). A correct run prints `All basic-model tests passed.`, then `Figure 1, clear air, no carry-out: fastest T = 146.7 s; least harm H = 0.518 with T = 146.7 s; together T = 183.3 s` and `Figure 1, clear air, with carry-out: least harm H = 0.527 with T = 152.3 s`.
 
 Visualizer (only the user uses it, on this Mac): `.venv/bin/streamlit run visualizer.py`. Layouts come in as **format A** workbooks (tabs nodes, edges, rooms; see `docs/basic_model.md` and `data/template_building.xlsx`). `data/test_building_two_floor.xlsx` is a made-up test building, not building 2 or 3.
+
+On this Mac `.venv` is a link to `~/.venvs/mat690` (Dec 7). The Desktop syncs to iCloud with storage optimization, and a venv kept inside it was offloaded to the cloud, which made the app take minutes to start. Never put a venv back inside this folder.
 
 ## The full model in brief
 
@@ -46,6 +48,7 @@ Full formulas, the Figure 1 hand solution, the proof and the open modeling choic
 | `basic_model.py` | The working model (Requirements 2 and 3): floors, room types, harm score, exhaustive + fast planner, number of firefighters, smoke, what-if. Tests, charts. |
 | `docs/basic_model.md` | Basic model: assumptions, formulas, hand solution with proof, results, choices to confirm. |
 | `output_basic/` | What `python basic_model.py` writes. |
+| `examples.py` | Five made-up "realistic scenario" buildings (daycare, school wing, office and labs, warehouse, 10-story tower) for the app. Not buildings 2 and 3. |
 | `visualizer.py` | Streamlit page over `basic_model.py`: animated plan, smoke, what-if, building check, export. Display only. |
 | `data/template_building.xlsx` | Figure 1 in layout format A, with a "how to fill in" tab. |
 | `data/test_building_two_floor.xlsx` | Made-up two-floor daycare/office building for testing (not building 2 or 3). |

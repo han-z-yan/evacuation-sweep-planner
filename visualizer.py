@@ -19,6 +19,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 import basic_model as bm
+import examples as ex
 
 st.set_page_config(page_title="Sweep planner", page_icon=":material/local_fire_department:", layout="wide")
 
@@ -92,6 +93,19 @@ def base_layout(fig, height, title=None):
 @st.cache_data(show_spinner=False)
 def run_plan(building, P, visibility, together, firefighters, opts):
     return bm.plan_sweep(building, P, visibility, together=together, firefighters=firefighters, **dict(opts))
+
+
+BIG_BUILDING_ROOMS = 20   # above this, slow analyses wait for a switch
+
+
+def gate(name, what):
+    """For a big building, show why an analysis is slow and a switch to run it.
+    Returns True when the analysis should run."""
+    if not big:
+        return True
+    st.info(f"This building has {len(room_ids)} rooms, so {what} means planning the whole sweep many times, which "
+            "can take from minutes to hours. Turn it on when you need it.", icon=":material/hourglass_top:")
+    return st.toggle(f"Run the {name}", key=f"run-{name}-{source_key}")
 
 
 @st.cache_data(show_spinner=False)
@@ -390,10 +404,12 @@ def plan_cards(result, hazard):
                 continue
             info = info_of.loc[row.room]
             flag = f" <span style='color:{HAZARD}'><b>hazard</b></span>" if row.room == hazard else ""
+            carry_note = (f" · <span style='color:{FF_COLORS[i % 6]}'>+{mmss(row.carry_s)} carry-out</span>"
+                          if row.carry_s >= 0.5 else "")
             steps.append(
                 f"<div class='ff-step'><div class='ff-num' style='background:{color}'>{row.order}</div>"
                 f"<div class='ff-room'><b>{row.room}</b> {html.escape(str(info['name']))}{flag}<br>"
-                f"<small>{info.use}, {info.headcount:g} ppl · floor {info.floor}</small></div>"
+                f"<small>{info.use}, {info.headcount:g} ppl · floor {info.floor}{carry_note}</small></div>"
                 f"<div class='ff-time'>{mmss(row.arrive_s)}–{mmss(row.done_s)}</div></div>")
         out.append(f"<div class='ff-card'><div class='ff-head'><span class='ff-dot' style='background:{color}'></span>"
                    f"{name} · enters at {start}</div>{''.join(steps)}</div>")
@@ -418,12 +434,19 @@ def timeline_chart(result):
                                      textfont=dict(color="white", size=11), showlegend=False,
                                      hovertemplate=f"<b>{row.room}</b> {html.escape(str(room_names[row.room]))}<br>"
                                      f"{mmss(row.arrive_s)} → {mmss(row.done_s)}<extra></extra>"))
-            t = row.done_s
+                if row.carry_s > 0.05:
+                    fig.add_trace(go.Bar(y=[name], x=[row.carry_s], base=[row.done_s], orientation="h", width=0.6,
+                                         marker=dict(color=FF_COLORS[i % 6], opacity=0.35,
+                                                     line=dict(color="white", width=2)),
+                                         showlegend=False,
+                                         hovertemplate=f"Carrying people out of <b>{row.room}</b> (expected time)<br>"
+                                         f"{mmss(row.done_s)} → {mmss(row.leave_s)}<extra></extra>"))
+            t = row.leave_s
         fig.add_annotation(x=t, y=name, text=f" out {mmss(t)}", showarrow=False, xanchor="left",
                            font=dict(size=11, color=MUTED))
     base_layout(fig, 70 + 48 * len(names))
     fig.update_layout(barmode="overlay", bargap=0.3,
-                      xaxis=dict(title="seconds since the sweep started (grey = walking)", range=[0, result["T"] * 1.12]),
+                      xaxis=dict(title="seconds since the sweep started (grey = walking, pale = carrying people out)", range=[0, result["T"] * 1.12]),
                       yaxis=dict(autorange="reversed", categoryorder="array", categoryarray=names))
     return fig
 
@@ -477,10 +500,16 @@ with st.sidebar:
     st.caption("Plans how firefighters sweep a building. Math: `basic_model.py`, `docs/basic_model.md`.")
 
     st.markdown("**Building**")
-    source = st.selectbox("Building", ["Figure 1 (problem statement)", "Test building: 2 floors",
+    scenario_of = {sc["label"]: (key, sc) for key, sc in ex.SCENARIOS.items()}
+    source = st.selectbox("Building", ["Figure 1 (problem statement)", *scenario_of, "Test building: 2 floors",
                                        "Upload a workbook…"], label_visibility="collapsed")
+    scenario = scenario_of[source][1] if source in scenario_of else {}
     if source.startswith("Figure 1"):
         raw, source_key = bm.figure1(), "figure1"
+    elif scenario:
+        raw, source_key = scenario["build"](), scenario_of[source][0]
+        st.caption(f"{scenario['about']} Made-up layout with typical sizes; not building 2 or 3. "
+                   "The suggested hazard, team and smoke are filled in below.")
     elif source.startswith("Test building"):
         raw, source_key = bm.test_building(), "test_building"
         st.caption("Made up for checking the code; not building 2 or 3.")
@@ -509,7 +538,7 @@ with st.sidebar:
                else "Everyone out as soon as possible, then least harm.")
 
     st.markdown("**Team**")
-    firefighters = st.number_input("Firefighters", 1, 6, 2)
+    firefighters = st.number_input("Firefighters", 1, 6, scenario.get("firefighters", 2), key=f"ff-{source_key}")
     mode = st.segmented_control("How they work", ["split", "together"], default="split",
                                 format_func=lambda m: "Split up" if m == "split" else "Stay together",
                                 key="mode") or "split"
@@ -517,11 +546,17 @@ with st.sidebar:
 
     st.markdown("**Situation**")
     hazard_box = st.container()
-    visibility = st.slider("Visibility (m)", 0.25, 30.0, 30.0, 0.25,
+    visibility = st.slider("Visibility (m)", 0.25, 30.0, float(scenario.get("visibility", 30.0)), 0.25,
+                           key=f"vis-{source_key}",
                            help="30 = clear air. Below 10 m walking slows; below about 1 m searching slows too.")
     st.caption(":material/air: Clear air" if visibility >= bm.P["vis_smoke"] else
                ":material/foggy: Smoke: walking is slower" if visibility >= bm.P["w_office"] / 2 else
                ":material/foggy: Dense smoke: walking and searching are slower")
+    carry = st.toggle("Carry out people who can't leave", value=True,
+                      help="After searching a room, the firefighter carries out the people who can't leave on "
+                           "their own (infants, some preschoolers, a few adults) and walks back. The model adds the "
+                           "EXPECTED time: expected trips × (exit distance ÷ carrying speed + walk back). Carrying "
+                           "speed and people per trip are on the Parameters tab (v_carry, q_...).")
 
     with st.expander("More settings"):
         starts_box = st.container()
@@ -613,7 +648,10 @@ if errors:
 
 # Choices that depend on the building
 room_ids = list(building["rooms"].room_id)
-hazard_label = hazard_box.selectbox("Hazard (fire or gas) in", ["None"] + room_ids, key=f"hazard-{source_key}",
+hazard_choices = ["None"] + room_ids
+hazard_label = hazard_box.selectbox("Hazard (fire or gas) in", hazard_choices, key=f"hazard-{source_key}",
+                                    index=hazard_choices.index(scenario["hazard"]) if scenario.get("hazard")
+                                    in hazard_choices else 0,
                                     help="That room becomes unsurvivable soonest (D_origin); rooms within near_m "
                                          "of it next (D_near); the rest last (D_far).")
 hazard = None if hazard_label == "None" else hazard_label
@@ -624,8 +662,11 @@ if not starts:
     st.error("Choose at least one place where firefighters may enter (sidebar, More settings).")
     st.stop()
 
+# Big buildings: the fast method uses no random restarts (only the greedy starting plans), and the
+# slow analysis tabs wait for a switch. Small buildings keep 8 restarts and run everything.
+big = len(room_ids) > BIG_BUILDING_ROOMS
 opts = (("goal", goal), ("method", method), ("starts", tuple(starts)), ("seconds_since_alarm", float(seconds)),
-        ("hazard_room", hazard))
+        ("hazard_room", hazard), ("carry", carry), ("restarts", 0 if big else 8))
 n_plans = bm.count_plans(len(room_ids), 1 if together else firefighters, len(starts))
 if method == "exhaustive" and n_plans > EXHAUSTIVE_HARD_LIMIT:
     st.error(f"Trying every plan would mean {n_plans:,} plans, which takes too long. Choose Automatic or Fast method.")
@@ -641,7 +682,8 @@ with header:
              f"{'together' if together else 'split up'}</span>",
              f"<span class='chip'>{smoke_word}</span>",
              f"<span class='chip hazard'>hazard in {hazard}</span>" if hazard else "<span class='chip'>no hazard located</span>",
-             f"<span class='chip'>{len(room_ids)} rooms, {building['nodes'].floor.nunique()} floor(s)</span>"]
+             f"<span class='chip'>{len(room_ids)} rooms, {building['nodes'].floor.nunique()} floor(s)</span>",
+             "<span class='chip'>carry-out included</span>" if carry else "<span class='chip'>no carry-out</span>"]
     st.markdown("## Evacuation sweep planner")
     st.markdown(f"<div class='chips'>{''.join(chips)}</div>", unsafe_allow_html=True)
 
@@ -652,7 +694,7 @@ with tab_plan:
     S, b = result["scenario"], result["bounds"]
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Harm H", f"{result['H']:.3f}", f"lower bound {b['H']:.3f}", delta_color="off", delta_arrow="off",
-              border=True, help="Sum over rooms of urgency × minute the room is checked. Lower is better. "
+              border=True, help="Sum over rooms of urgency × minute the room's search ends. Lower is better. "
                                 "No plan can go below the bound.")
     k2.metric("Everyone out (T)", mmss(result["T"]), f"{result['T']:.0f} s · bound {b['T']:.0f} s",
               delta_color="off", delta_arrow="off", border=True,
@@ -666,11 +708,16 @@ with tab_plan:
     else:
         main = "H" if goal == "harm" else "T"
         gap = 100 * (result[main] / b[main] - 1) if b[main] > 0 else 0
-        k4.metric("Plan quality", "Fast method", "matched the best in 120/120 tests", delta_color="off",
-                  delta_arrow="off", border=True,
-                  help=f"Too many plans to try them all ({n_plans:,}), so the fast method was used. In 120 test cases "
-                       f"small enough to check, it found the true best every time. The lower bound on {main} is "
-                       f"loose (this plan is {gap:.0f}% above it); the true best is somewhere in between.")
+        quick = " (quick setting)" if big else ""
+        k4.metric("Plan quality", "Fast method" + quick,
+                  f"{gap:.0f}% above the {main} bound" if big else "matched the best in 120/120 tests",
+                  delta_color="off", delta_arrow="off", border=True,
+                  help=f"Too many plans to try them all ({n_plans:.3g}), so the fast method was used. In 120 test "
+                       f"cases small enough to check, it found the true best every time. "
+                       + (f"For a building this big it skips the random restarts and improves only the greedy "
+                          f"starting plans, so the plan may be a little worse than with restarts. " if big else "")
+                       + f"The lower bound on {main} is loose (this plan is {gap:.0f}% above it); the true best is "
+                       f"somewhere in between.")
 
     left, right = st.columns([2.3, 1], gap="medium")
     with left:
@@ -692,7 +739,7 @@ with tab_plan:
         st.dataframe(
             rt.sort_values("urgency", ascending=False), hide_index=True, width="stretch",
             column_order=["room", "name", "floor", "use", "headcount", "expected_inside", "minutes_unsurvivable",
-                          "urgency", "room_time_s", "checked_by", "done_at"],
+                          "urgency", "room_time_s", "expected_carried", "carry_out_s", "checked_by", "done_at"],
             column_config={
                 "room": "Room", "name": "Name", "floor": "Floor", "use": "Use",
                 "headcount": st.column_config.NumberColumn("People normally", format="%g"),
@@ -701,18 +748,25 @@ with tab_plan:
                 "urgency": st.column_config.ProgressColumn("Urgency (people/min)", format="%.3f", min_value=0,
                                                            max_value=max(float(rt.urgency.max()), 1e-9)),
                 "room_time_s": st.column_config.NumberColumn("Room time (s)", format="%.0f"),
+                "expected_carried": st.column_config.NumberColumn("Likely carried out", format="%.2f"),
+                "carry_out_s": st.column_config.NumberColumn("Carry-out (s)", format="%.1f"),
                 "checked_by": "Checked by", "done_at": "Cleared at"})
         st.caption(f"Share of able occupants already out when the sweep starts: F = {S.F:.3f}. "
-                   "Urgency = vulnerability × likely inside ÷ minutes until unsurvivable.")
+                   "Urgency = vulnerability × likely inside ÷ minutes until unsurvivable. "
+                   "Carry-out = expected trips × (exit distance ÷ carrying speed + walk back).")
     with st.expander("Route timetable", icon=":material/schedule:"):
         tt = result["table"].copy()
         tt["order"] = tt["order"].astype(str)
         tt["arrive"] = tt.arrive_s.map(mmss)
         tt["done"] = tt.done_s.map(mmss)
-        st.dataframe(tt[["firefighter", "start", "order", "room", "arrive", "done", "arrive_s", "done_s"]],
+        tt["leave"] = tt.leave_s.map(mmss)
+        st.dataframe(tt[["firefighter", "start", "order", "room", "arrive", "done", "leave", "arrive_s", "done_s",
+                         "carry_s"]],
                      hide_index=True, width="stretch",
                      column_config={"firefighter": "Firefighter", "start": "Entered at", "order": "Stop",
-                                    "room": "Room / exit", "arrive": "Arrives", "done": "Done",
+                                    "room": "Room / exit", "arrive": "Arrives", "done": "Search done",
+                                    "leave": "Moves on",
+                                    "carry_s": st.column_config.NumberColumn("Carry-out (s)", format="%.1f"),
                                     "arrive_s": st.column_config.NumberColumn("Arrives (s)", format="%.1f"),
                                     "done_s": st.column_config.NumberColumn("Done (s)", format="%.1f")})
 
@@ -720,79 +774,85 @@ with tab_plan:
 # Team size tab
 # ----------------------------------------------------------------------------
 with tab_units:
-    c1, c2 = st.columns([1, 3])
-    max_units = c1.number_input("Try up to this many firefighters", 2, 8, 4)
-    with st.spinner("Planning for each team size…"):
-        units, _ = run_units(building, P, visibility, max_units, opts)
-    n_best, why = bm.recommend_units(units)
-    with c2:
-        say = st.warning if why.startswith("Every extra") else st.success
-        say(f"**Recommended: {n_best} firefighters**, entering at {units.set_index('firefighters').starts[n_best]}. "
-            f"{why}", icon=":material/groups:")
-    st.caption("Each team size gets its own best plan (split up, best entrances). Group rule: stop adding "
-               "firefighters when one more improves both H and T by less than 10%.")
-    rec = units.set_index("firefighters").loc[n_best]
-    g1, g2 = st.columns(2)
-    g1.plotly_chart(line_chart(units.firefighters, [("Harm H", units.H)], "Harm H", "firefighters", "H",
-                               highlight=(n_best, rec.H)), width="stretch", config=PLOT_CONFIG)
-    g2.plotly_chart(line_chart(units.firefighters, [("T", units.T_s)], "Everyone out, T (s)", "firefighters",
-                               "seconds", highlight=(n_best, rec.T_s)), width="stretch", config=PLOT_CONFIG)
-    ut = units.copy()
-    ut["H_gain"] = (-ut.H.pct_change() * 100).round(1)
-    ut["T_gain"] = (-ut.T_s.pct_change() * 100).round(1)
-    st.dataframe(ut, hide_index=True, width="stretch", column_config={
-        "firefighters": "Firefighters", "starts": "Best entrances",
-        "H": st.column_config.NumberColumn("Harm H", format="%.3f"),
-        "T_s": st.column_config.NumberColumn("T (s)", format="%.1f"),
-        "H_gain": st.column_config.NumberColumn("H better than one fewer (%)", format="%.1f"),
-        "T_gain": st.column_config.NumberColumn("T better than one fewer (%)", format="%.1f"),
-        "method": "Method"})
+    units = n_best = why = None
+    if gate("team-size analysis", "comparing team sizes"):
+        c1, c2 = st.columns([1, 3])
+        max_units = c1.number_input("Try up to this many firefighters", 2, 8, 4)
+        with st.spinner("Planning for each team size…"):
+            units, _ = run_units(building, P, visibility, max_units, opts)
+        n_best, why = bm.recommend_units(units)
+        with c2:
+            say = st.warning if why.startswith("Every extra") else st.success
+            say(f"**Recommended: {n_best} firefighters**, entering at {units.set_index('firefighters').starts[n_best]}. "
+                f"{why}", icon=":material/groups:")
+        st.caption("Each team size gets its own best plan (split up, best entrances). Group rule: stop adding "
+                   "firefighters when one more improves both H and T by less than 10%.")
+        rec = units.set_index("firefighters").loc[n_best]
+        g1, g2 = st.columns(2)
+        g1.plotly_chart(line_chart(units.firefighters, [("Harm H", units.H)], "Harm H", "firefighters", "H",
+                                   highlight=(n_best, rec.H)), width="stretch", config=PLOT_CONFIG)
+        g2.plotly_chart(line_chart(units.firefighters, [("T", units.T_s)], "Everyone out, T (s)", "firefighters",
+                                   "seconds", highlight=(n_best, rec.T_s)), width="stretch", config=PLOT_CONFIG)
+        ut = units.copy()
+        ut["H_gain"] = (-ut.H.pct_change() * 100).round(1)
+        ut["T_gain"] = (-ut.T_s.pct_change() * 100).round(1)
+        st.dataframe(ut, hide_index=True, width="stretch", column_config={
+            "firefighters": "Firefighters", "starts": "Best entrances",
+            "H": st.column_config.NumberColumn("Harm H", format="%.3f"),
+            "T_s": st.column_config.NumberColumn("T (s)", format="%.1f"),
+            "H_gain": st.column_config.NumberColumn("H better than one fewer (%)", format="%.1f"),
+            "T_gain": st.column_config.NumberColumn("T better than one fewer (%)", format="%.1f"),
+            "method": "Method"})
 
 # ----------------------------------------------------------------------------
 # Smoke tab
 # ----------------------------------------------------------------------------
 with tab_smoke:
-    with st.spinner("Planning at every smoke level for both ways of working…"):
-        strategies, curve = run_smoke(building, P, firefighters, opts)
-    st.caption(f"{firefighters} firefighters, split up versus together, from clear air to dense smoke. The dotted line "
-               "is the visibility set in the sidebar.")
-    g1, g2 = st.columns(2)
-    g1.plotly_chart(line_chart(curve.visibility_m, [("Split up", curve.H_split), ("Together", curve.H_together)],
-                               "Harm H", "visibility (m), smaller = thicker smoke", "H", mark_x=visibility),
-                    width="stretch", config=PLOT_CONFIG)
-    g2.plotly_chart(line_chart(curve.visibility_m, [("Split up", curve.T_split_s), ("Together", curve.T_together_s)],
-                               "Everyone out, T (s)", "visibility (m), smaller = thicker smoke", "seconds",
-                               mark_x=visibility), width="stretch", config=PLOT_CONFIG)
-    st.dataframe(strategies, hide_index=True, width="stretch", column_config={
-        "smoke": "Smoke", "visibility_m": st.column_config.NumberColumn("Visibility (m)", format="%g"),
-        "walking_speed_m_s": st.column_config.NumberColumn("Walking speed (m/s)", format="%.2f"),
-        "H_split": st.column_config.NumberColumn("H, split up", format="%.3f"),
-        "T_split_s": st.column_config.NumberColumn("T, split up (s)", format="%.1f"),
-        "H_together": st.column_config.NumberColumn("H, together", format="%.3f"),
-        "T_together_s": st.column_config.NumberColumn("T, together (s)", format="%.1f")})
+    strategies = curve = None
+    if gate("smoke analysis", "comparing smoke levels"):
+        with st.spinner("Planning at every smoke level for both ways of working…"):
+            strategies, curve = run_smoke(building, P, firefighters, opts)
+        st.caption(f"{firefighters} firefighters, split up versus together, from clear air to dense smoke. The dotted line "
+                   "is the visibility set in the sidebar.")
+        g1, g2 = st.columns(2)
+        g1.plotly_chart(line_chart(curve.visibility_m, [("Split up", curve.H_split), ("Together", curve.H_together)],
+                                   "Harm H", "visibility (m), smaller = thicker smoke", "H", mark_x=visibility),
+                        width="stretch", config=PLOT_CONFIG)
+        g2.plotly_chart(line_chart(curve.visibility_m, [("Split up", curve.T_split_s), ("Together", curve.T_together_s)],
+                                   "Everyone out, T (s)", "visibility (m), smaller = thicker smoke", "seconds",
+                                   mark_x=visibility), width="stretch", config=PLOT_CONFIG)
+        st.dataframe(strategies, hide_index=True, width="stretch", column_config={
+            "smoke": "Smoke", "visibility_m": st.column_config.NumberColumn("Visibility (m)", format="%g"),
+            "walking_speed_m_s": st.column_config.NumberColumn("Walking speed (m/s)", format="%.2f"),
+            "H_split": st.column_config.NumberColumn("H, split up", format="%.3f"),
+            "T_split_s": st.column_config.NumberColumn("T, split up (s)", format="%.1f"),
+            "H_together": st.column_config.NumberColumn("H, together", format="%.3f"),
+            "T_together_s": st.column_config.NumberColumn("T, together (s)", format="%.1f")})
 
 # ----------------------------------------------------------------------------
 # Sensitivity tab
 # ----------------------------------------------------------------------------
 with tab_whatif:
-    with st.spinner("Re-planning with each parameter at its low and high value…"):
-        wi = run_what_if(building, P, edited_params, visibility, together, firefighters, opts)
-    c1, c2 = st.columns([1, 3])
-    metric = c1.segmented_control("Show the effect on", ["H", "T"], default="H", key="wi_metric",
-                                  format_func=lambda m: "Harm H" if m == "H" else "Time T") or "H"
-    c2.caption("Each parameter set to its low, then its high value, one at a time, with everything else as in the "
-               "sidebar. The longest bars are the numbers Person 1 most needs to pin down.")
-    st.plotly_chart(tornado(wi, f"{metric}_change_pct",
-                            f"Which parameters move {'harm H' if metric == 'H' else 'T'} most"),
-                    width="stretch", config=PLOT_CONFIG)
-    with st.expander("All values", icon=":material/table:"):
-        st.dataframe(wi, hide_index=True, width="stretch", column_config={
-            "symbol": "Symbol", "meaning": "Meaning", "setting": "Setting",
-            "value": st.column_config.NumberColumn("Value", format="%g"),
-            "H": st.column_config.NumberColumn("H", format="%.3f"),
-            "T_s": st.column_config.NumberColumn("T (s)", format="%.1f"),
-            "H_change_pct": st.column_config.NumberColumn("H change (%)", format="%+.1f"),
-            "T_change_pct": st.column_config.NumberColumn("T change (%)", format="%+.1f")})
+    wi = None
+    if gate("sensitivity analysis", "testing every parameter"):
+        with st.spinner("Re-planning with each parameter at its low and high value…"):
+            wi = run_what_if(building, P, edited_params, visibility, together, firefighters, opts)
+        c1, c2 = st.columns([1, 3])
+        metric = c1.segmented_control("Show the effect on", ["H", "T"], default="H", key="wi_metric",
+                                      format_func=lambda m: "Harm H" if m == "H" else "Time T") or "H"
+        c2.caption("Each parameter set to its low, then its high value, one at a time, with everything else as in the "
+                   "sidebar. The longest bars are the numbers Person 1 most needs to pin down.")
+        st.plotly_chart(tornado(wi, f"{metric}_change_pct",
+                                f"Which parameters move {'harm H' if metric == 'H' else 'T'} most"),
+                        width="stretch", config=PLOT_CONFIG)
+        with st.expander("All values", icon=":material/table:"):
+            st.dataframe(wi, hide_index=True, width="stretch", column_config={
+                "symbol": "Symbol", "meaning": "Meaning", "setting": "Setting",
+                "value": st.column_config.NumberColumn("Value", format="%g"),
+                "H": st.column_config.NumberColumn("H", format="%.3f"),
+                "T_s": st.column_config.NumberColumn("T (s)", format="%.1f"),
+                "H_change_pct": st.column_config.NumberColumn("H change (%)", format="%+.1f"),
+                "T_change_pct": st.column_config.NumberColumn("T change (%)", format="%+.1f")})
 
 # ----------------------------------------------------------------------------
 # Export tab
@@ -801,24 +861,29 @@ with tab_export:
     st.markdown("#### Export")
     st.caption("Report charts are 300 dpi PNG files in the report style. The animation is one HTML file that opens in "
                "any browser.")
+    if big and (units is None or curve is None or wi is None):
+        st.caption("Analyses that were not run (Team size, Smoke, Sensitivity switches) are left out of the export.")
     groups = {
         "Tables (CSV)": {
             "routes.csv": result["table"].to_csv(index=False).encode(),
-            "rooms.csv": result["scenario"].room_table.to_csv(index=False).encode(),
-            "team_size.csv": units.to_csv(index=False).encode(),
-            "smoke.csv": strategies.to_csv(index=False).encode(),
-            "sensitivity.csv": wi.to_csv(index=False).encode()},
+            "rooms.csv": result["scenario"].room_table.to_csv(index=False).encode()},
         "Charts for the report (PNG)": {
             "route_map.png": fig_bytes(bm.plot_route_map(result)),
-            "timeline.png": fig_bytes(bm.plot_timeline(result, "Who is where, and when")),
-            "team_size.png": fig_bytes(bm.plot_units(units)),
-            "smoke.png": fig_bytes(bm.plot_smoke(curve)),
-            "sensitivity_H.png": fig_bytes(bm.plot_what_if(wi, "H_change_pct")),
-            "sensitivity_T.png": fig_bytes(bm.plot_what_if(wi, "T_change_pct"))},
+            "timeline.png": fig_bytes(bm.plot_timeline(result, "Who is where, and when"))},
         "Animation and building": {
             "animation.html": floor_plan(building, result, hazard=hazard, speed_ms=speed_ms)
             .to_html(include_plotlyjs=True, config=PLOT_CONFIG).encode()},
     }
+    if units is not None:
+        groups["Tables (CSV)"]["team_size.csv"] = units.to_csv(index=False).encode()
+        groups["Charts for the report (PNG)"]["team_size.png"] = fig_bytes(bm.plot_units(units))
+    if curve is not None:
+        groups["Tables (CSV)"]["smoke.csv"] = strategies.to_csv(index=False).encode()
+        groups["Charts for the report (PNG)"]["smoke.png"] = fig_bytes(bm.plot_smoke(curve))
+    if wi is not None:
+        groups["Tables (CSV)"]["sensitivity.csv"] = wi.to_csv(index=False).encode()
+        groups["Charts for the report (PNG)"]["sensitivity_H.png"] = fig_bytes(bm.plot_what_if(wi, "H_change_pct"))
+        groups["Charts for the report (PNG)"]["sensitivity_T.png"] = fig_bytes(bm.plot_what_if(wi, "T_change_pct"))
     wb = io.BytesIO()
     bm.save_building(building, wb, with_help=True)
     groups["Animation and building"]["building.xlsx"] = wb.getvalue()
@@ -827,6 +892,7 @@ with tab_export:
         f"- Building: {source}; {len(room_ids)} rooms\n"
         f"- Goal: {'least harm, then fastest' if goal == 'harm' else 'fastest, then least harm'}\n"
         f"- Visibility: {visibility:g} m; hazard: {hazard_label}; sweep starts {seconds} s after the alarm\n"
+        f"- Carry-out of people who can't leave: {'included (expected time)' if carry else 'not included'}\n"
         f"- Firefighters: {firefighters}, {'together' if together else 'split up'}; allowed entrances: "
         f"{', '.join(starts)}\n"
         f"- Harm H: {result['H']:.3f} (lower bound {result['bounds']['H']:.3f})\n"
@@ -834,7 +900,8 @@ with tab_export:
         f"- Method: {result['method']}\n"
         f"- Routes: " + "; ".join(f"{n} from {s}: {' → '.join(r)}" for n, s, r in
                                   zip(result['names'], result['starts'], result['routes'])) + "\n"
-        f"- Recommended team size: {n_best} ({why})\n"
+        + (f"- Recommended team size: {n_best} ({why})\n" if units is not None else
+           "- Recommended team size: not run (Team size tab)\n") +
         f"- Parameters (placeholders): " + ", ".join(f"{k} = {v:g}" for k, v in P.items()) + "\n")
     groups["Animation and building"]["summary.md"] = summary.encode()
 

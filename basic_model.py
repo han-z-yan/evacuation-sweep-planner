@@ -18,9 +18,12 @@
 #    are probably still inside, how vulnerable they are, and how many minutes
 #    until the room becomes unsurvivable. Together these give the room's
 #    **urgency** (people per minute).
-# 5. **Planner.** The goal is either
+# 5. **Carrying people out.** People who cannot leave on their own are carried to
+#    the nearest exit after their room is searched. The model adds the EXPECTED
+#    carry-out time (expected trips x one round trip) to the room.
+# 6. **Planner.** The goal is either
 #    * **minimize harm**: H = sum over rooms of urgency x the minute the room is
-#      checked (urgent rooms early), then T; or
+#      searched (urgent rooms early), then T; or
 #    * **minimize sweep time** T: when the last firefighter is out.
 #    Small buildings: try every plan. Large buildings: a fast method (greedy start,
 #    then swaps), graded against lower bounds no plan can beat.
@@ -77,20 +80,24 @@ PARAM_ROWS = [
     ("D_near", 6.0, 4.0, 10.0, "min", "minutes until unsurvivable: rooms near the hazard"),
     ("D_far", 15.0, 10.0, 30.0, "min", "minutes until unsurvivable: all other rooms"),
     ("near_m", 10.0, None, None, "m", "a room is 'near' the hazard if its door is this close (walking)"),
+    ("v_carry", 0.2, 0.1, 0.3, "m/s", "speed when carrying someone out"),
+    ("q_adult", 1.0, None, None, "people", "people one firefighter carries per trip: adults"),
+    ("q_preschool", 2.0, 1.0, 3.0, "people", "people one firefighter carries per trip: ages 3 to 6"),
+    ("q_infant", 3.0, 2.0, 4.0, "people", "people one firefighter carries per trip: ages 0 to 2"),
 ]
 PARAMS = pd.DataFrame(PARAM_ROWS, columns=["symbol", "baseline", "low", "high", "unit", "meaning"])
 P = dict(zip(PARAMS.symbol, PARAMS.baseline))
 
-# Room use -> (strip width, share who cannot leave unaided, vulnerability)
+# Room use -> (strip width, share who cannot leave unaided, vulnerability, people carried per trip)
 USE = {
-    "office": ("w_office", "a_adult", "kappa_adult"),
-    "kitchen": ("w_office", "a_adult", "kappa_adult"),
-    "lab": ("w_lab", "a_adult", "kappa_adult"),
-    "warehouse": ("w_warehouse", "a_adult", "kappa_adult"),
-    "storage": ("w_warehouse", "a_adult", "kappa_adult"),
-    "classroom": ("w_office", "a_adult", "kappa_child"),
-    "preschool": ("w_daycare", "a_preschool", "kappa_child"),
-    "infant": ("w_daycare", "a_infant", "kappa_child"),
+    "office": ("w_office", "a_adult", "kappa_adult", "q_adult"),
+    "kitchen": ("w_office", "a_adult", "kappa_adult", "q_adult"),
+    "lab": ("w_lab", "a_adult", "kappa_adult", "q_adult"),
+    "warehouse": ("w_warehouse", "a_adult", "kappa_adult", "q_adult"),
+    "storage": ("w_warehouse", "a_adult", "kappa_adult", "q_adult"),
+    "classroom": ("w_office", "a_adult", "kappa_child", "q_adult"),
+    "preschool": ("w_daycare", "a_preschool", "kappa_child", "q_preschool"),
+    "infant": ("w_daycare", "a_infant", "kappa_child", "q_infant"),
 }
 
 CLEAR_AIR = 30.0       # visibility in meters used for "no smoke"
@@ -448,9 +455,10 @@ def share_left(P, seconds_since_alarm):
 
 
 def build(building, P, visibility_m=CLEAR_AIR, team_size=1, seconds_since_alarm=SECONDS_SINCE_ALARM,
-          hazard_room=None, starts=None):
-    """Steps 1 to 4. Returns everything the planner needs.
-    starts: the points firefighters may start from (default: every exit)."""
+          hazard_room=None, starts=None, carry=True):
+    """Steps 1 to 5. Returns everything the planner needs.
+    starts: the points firefighters may start from (default: every exit).
+    carry: add the expected time to carry out people who cannot leave on their own."""
     nodes, edges, rooms = building["nodes"], building["edges"], building["rooms"]
 
     # Steps 1 and 2: the network, with a walking time on every piece
@@ -466,7 +474,7 @@ def build(building, P, visibility_m=CLEAR_AIR, team_size=1, seconds_since_alarm=
     S = SimpleNamespace(G=G, P=dict(P), building=building, visibility=visibility_m, team_size=team_size,
                         time=time, exits=exits, starts=list(starts) if starts else list(exits),
                         rooms=list(rooms.room_id), door=dict(zip(rooms.room_id, rooms.door_node)),
-                        hazard_room=hazard_room, seconds_since_alarm=seconds_since_alarm)
+                        hazard_room=hazard_room, seconds_since_alarm=seconds_since_alarm, carry=carry)
     S.exit_time = {n: min(time[n][e] for e in exits) for n in G.nodes}
     S.exit_of = {n: min(exits, key=lambda e: time[n][e]) for n in G.nodes}
 
@@ -476,9 +484,9 @@ def build(building, P, visibility_m=CLEAR_AIR, team_size=1, seconds_since_alarm=
     # Step 4: who might be inside, and how urgent the room is
     F = share_left(P, seconds_since_alarm)
     dist = dict(nx.all_pairs_dijkstra_path_length(G, weight="length"))
-    S.F, S.omega, rows = F, {}, []
+    S.F, S.omega, S.rescue, rows = F, {}, {}, []
     for r in rooms.itertuples():
-        _, a_key, k_key = USE[r.use]
+        _, a_key, k_key, q_key = USE[r.use]
         a, kappa, N = P[a_key], P[k_key], float(r.headcount)
         p = a + (1 - a) * (1 - F)          # chance each person is still inside
         n = N * p                           # expected people still inside
@@ -493,23 +501,39 @@ def build(building, P, visibility_m=CLEAR_AIR, team_size=1, seconds_since_alarm=
         else:
             D = P["D_far"]
         S.omega[r.room_id] = kappa * n / D  # urgency, people per minute
+
+        # Step 5: carrying out. The a x N people who cannot leave on their own are all
+        # still inside. Each trip carries q people (team_size x q for a team) to the
+        # nearest exit at v_carry, then the firefighter walks back to the room's door.
+        # Expected carry-out time = expected trips x one round trip.
+        door = r.door_node
+        exit_near = min(exits, key=lambda x: dist[door][x])
+        d_exit = dist[door][exit_near]
+        n_carry = a * N
+        trips = n_carry / (team_size * P[q_key])
+        trip = d_exit / P["v_carry"] + time[door][exit_near]
+        S.rescue[r.room_id] = trips * trip if carry else 0.0
         rows.append((r.room_id, r.name, r.floor, r.use, N, r.area_m2,
                      team_size * strip_width(P, visibility_m, r.use), S.cost[r.room_id] - P["t_door"] - P["t_mark"],
-                     S.cost[r.room_id], p, n, kappa, D, S.omega[r.room_id]))
+                     S.cost[r.room_id], p, n, kappa, D, S.omega[r.room_id],
+                     n_carry, trips, d_exit, S.rescue[r.room_id]))
     S.room_table = pd.DataFrame(rows, columns=[
         "room", "name", "floor", "use", "headcount", "area_m2", "strip_width_m", "search_s", "room_time_s",
-        "p_still_inside", "expected_inside", "vulnerability", "minutes_unsurvivable", "urgency"]).round(4)
+        "p_still_inside", "expected_inside", "vulnerability", "minutes_unsurvivable", "urgency",
+        "expected_carried", "expected_trips", "exit_distance_m", "carry_out_s"]).round(4)
     return S
 
 # %% [markdown]
-# ## Step 5: scoring a plan
+# ## Step 6: scoring a plan
 #
 # A plan = a starting point for each firefighter + an ordered list of rooms for each.
-# Each firefighter walks to the first room's door, does the room, walks to the next
-# door, and so on, then walks out by the nearest exit.
+# Each firefighter walks to the first room's door, does the room, carries out anyone
+# who cannot leave (expected time), walks to the next door, and so on, then walks out
+# by the nearest exit.
 #
 # * T = when the last firefighter is out (seconds).
-# * H = sum over rooms of urgency x the minute the room's check finishes.
+# * H = sum over rooms of urgency x the minute the room's search finishes (the people
+#   are found then). The carry-out comes after, so it delays the LATER rooms only.
 #
 # Goal "harm": smallest H, then smallest T. Goal "time": smallest T, then smallest
 # total of the finish times, then smallest H.
@@ -522,7 +546,8 @@ def evaluate(S, starts, routes):
         t, here = 0.0, start
         for r in rooms:
             t += S.time[here][S.door[r]] + S.cost[r]   # walk to the door, then open, search, mark
-            H += S.omega[r] * t
+            H += S.omega[r] * t                        # the room's people are found now
+            t += S.rescue[r]                           # expected carry-out: to the exit and back
             here = S.door[r]
         t += S.exit_time[here]                         # walk out by the nearest exit
         T = max(T, t)
@@ -547,19 +572,22 @@ def score(S, starts, routes):
             t += S.time[here][S.door[r]]
             arrive = t
             t += S.cost[r]
-            table.append((name, start, k + 1, r, arrive, t))
+            done = t
+            t += S.rescue[r]
+            table.append((name, start, k + 1, r, arrive, done, S.rescue[r], t))
             here = S.door[r]
         out = S.exit_of[here]
         t += S.exit_time[here]
         finish[name] = t
-        table.append((name, start, "out", out, t, t))
+        table.append((name, start, "out", out, t, t, 0.0, t))
     T, total, H = evaluate(S, starts, routes)
-    routes_table = pd.DataFrame(table, columns=["firefighter", "start", "order", "room", "arrive_s", "done_s"])
+    routes_table = pd.DataFrame(table, columns=["firefighter", "start", "order", "room", "arrive_s", "done_s",
+                                                "carry_s", "leave_s"])
     return dict(T=T, H=H, total=total, finish=finish, starts=list(starts), routes=[list(r) for r in routes],
                 names=names, table=routes_table.round(1), scenario=S)
 
 # %% [markdown]
-# ## Step 5a: trying every plan (small buildings)
+# ## Step 6a: trying every plan (small buildings)
 
 # %%
 def ordered_splits(rooms, n):
@@ -602,11 +630,11 @@ def exhaustive(S, n, goal="harm"):
     return best
 
 # %% [markdown]
-# ## Step 5b: the fast method (large buildings)
+# ## Step 6b: the fast method (large buildings)
 #
 # 1. **Greedy start.** The firefighter who is free soonest takes the next room:
 #    for the harm goal, the room with the most urgency per second of effort
-#    (urgency / (walk + room time)); for the time goal, the nearest room.
+#    (urgency / (walk + room time + carry-out)); for the time goal, the nearest room.
 #    Repeated for each choice of starting points.
 # 2. **Improve by small changes.** Try every single change: move one room to
 #    another place in any route, swap two rooms, reverse a stretch of one route, or
@@ -625,10 +653,10 @@ def greedy(S, starts, goal):
         def rank(r):
             walk = S.time[pos[u]][S.door[r]]
             if goal == "harm":
-                return (-S.omega[r] / (walk + S.cost[r]), walk)
+                return (-S.omega[r] / (walk + S.cost[r] + S.rescue[r]), walk)
             return (walk, 0)
         r = min(left, key=rank)
-        free[u] += S.time[pos[u]][S.door[r]] + S.cost[r]
+        free[u] += S.time[pos[u]][S.door[r]] + S.cost[r] + S.rescue[r]
         pos[u] = S.door[r]
         routes[u].append(r)
         left.remove(r)
@@ -705,22 +733,25 @@ def lower_bounds(S, n):
     """Numbers no plan can beat.
     * Each room's check cannot finish before a firefighter walks straight to it from
       the best starting point and does it: earliest_r.  H >= sum of urgency x earliest_r.
-    * T >= earliest_r + walk out, for every room.  T >= total room time / n, because
-      someone must do at least an equal share of the room work."""
+    * T >= earliest_r + carry-out + walk out, for every room.  T >= total room work
+      (room times + carry-outs) / n, because someone must do at least an equal share."""
     earliest = {r: min(S.time[s][S.door[r]] for s in S.starts) + S.cost[r] for r in S.rooms}
     H = sum(S.omega[r] * earliest[r] for r in S.rooms) / 60.0
-    T = max(max(earliest[r] + S.exit_time[S.door[r]] for r in S.rooms), sum(S.cost.values()) / n)
+    T = max(max(earliest[r] + S.rescue[r] + S.exit_time[S.door[r]] for r in S.rooms),
+            sum(S.cost[r] + S.rescue[r] for r in S.rooms) / n)
     return dict(H=H, T=T)
 
 
 def plan_sweep(building, P, visibility_m=CLEAR_AIR, together=False, firefighters=2, goal="harm",
-               method="auto", starts=None, seconds_since_alarm=SECONDS_SINCE_ALARM, hazard_room=None, restarts=8):
+               method="auto", starts=None, seconds_since_alarm=SECONDS_SINCE_ALARM, hazard_room=None, restarts=8,
+               carry=True):
     """The whole model in one call.
     together: all firefighters work as one team.  goal: 'harm' or 'time'.
-    method: 'auto', 'exhaustive' or 'fast'.  starts: allowed starting points (default: exits)."""
+    method: 'auto', 'exhaustive' or 'fast'.  starts: allowed starting points (default: exits).
+    carry: include the expected time to carry out people who cannot leave on their own."""
     team = firefighters if together else 1
     units = 1 if together else firefighters
-    S = build(building, P, visibility_m, team, seconds_since_alarm, hazard_room, starts)
+    S = build(building, P, visibility_m, team, seconds_since_alarm, hazard_room, starts, carry)
     n_plans = count_plans(len(S.rooms), units, len(S.starts))
     if method == "auto":
         method = "exhaustive" if n_plans <= EXHAUSTIVE_LIMIT else "fast"
@@ -733,7 +764,8 @@ def plan_sweep(building, P, visibility_m=CLEAR_AIR, together=False, firefighters
 # ## Where everyone is at a given moment (for the animation)
 #
 # No new math: this replays a plan second by second. Walking follows the fastest
-# path; while searching, a firefighter is shown in the middle of the room.
+# path; while searching, a firefighter is shown in the middle of the room; during the
+# (expected) carry-out, at the room's door.
 
 # %%
 def room_center(S, room):
@@ -747,7 +779,8 @@ def room_center(S, room):
 
 def movements(result):
     """For each firefighter, segments in time order: ("walk", start_s, end_s, waypoints)
-    with waypoints (time, x, y, floor), or ("room", start_s, end_s, room_id)."""
+    with waypoints (time, x, y, floor), ("room", start_s, end_s, room_id) or
+    ("carry", start_s, end_s, room_id)."""
     S = result["scenario"]
     moves = {}
     for name, start, rooms in zip(result["names"], result["starts"], result["routes"]):
@@ -768,6 +801,9 @@ def movements(result):
             if k < len(rooms):
                 segs.append(("room", t, t + S.cost[rooms[k]], rooms[k]))
                 t += S.cost[rooms[k]]
+                if S.rescue[rooms[k]] > 1e-9:
+                    segs.append(("carry", t, t + S.rescue[rooms[k]], rooms[k]))
+                    t += S.rescue[rooms[k]]
         moves[name] = segs
     return moves
 
@@ -786,6 +822,9 @@ def position_at(result, moves, t):
                 if kind == "room":
                     x, y, fl = room_center(S, info)
                     where[name] = (x, y, fl, f"searching {info}")
+                elif kind == "carry":
+                    x, y = S.G.nodes[S.door[info]]["xy"]
+                    where[name] = (x, y, S.G.nodes[S.door[info]]["floor"], f"carrying people out of {info}")
                 else:
                     for (ta, xa, ya, fa), (tb, xb, yb, fb) in zip(info, info[1:]):
                         if ta <= t <= tb:
@@ -906,6 +945,7 @@ def what_if(building, P, params=PARAMS, **options):
 
 # %%
 BLUE, ORANGE, INK, MUTED, GRID = "#257de0", "#f47230", "#191919", "#666666", "#e6e6e6"
+CARRY = "#9cc4f2"   # light blue: carrying people out
 
 
 def _style(ax, xlabel, title):
@@ -931,7 +971,8 @@ def floor_shifts(building, gap=4.0):
 
 
 def plot_timeline(result, title="Who is where, and when"):
-    """One row per firefighter. Blue = inside a room, orange = walking."""
+    """One row per firefighter. Blue = inside a room, light blue = carrying people out
+    (expected time), orange = walking."""
     table, names = result["table"], result["names"]
     fig, ax = plt.subplots(figsize=(10, 0.9 * len(names) + 1.5))
     for y, name in enumerate(names):
@@ -944,17 +985,21 @@ def plot_timeline(result, title="Who is where, and when"):
                         edgecolor="white", linewidth=2)
                 ax.text((row.arrive_s + row.done_s) / 2, y - 0.26, row.room, ha="center", va="bottom",
                         color=INK, fontsize=8)
+                if row.carry_s > 0:
+                    ax.barh(y, row.carry_s, left=row.done_s, height=0.42, color=CARRY, edgecolor="white", linewidth=1)
             else:
                 ax.text(row.done_s, y, f"  out at {row.done_s:.0f} s", va="center", color=INK, fontsize=8)
-            t = row.done_s
+            t = row.leave_s
     ax.set_yticks(range(len(names)))
     ax.set_yticklabels(names, color=INK)
     ax.set_ylim(-0.7, len(names) - 0.3)
     ax.set_xlim(0, table.done_s.max() * 1.15)
     ax.invert_yaxis()
     ax.grid(axis="x", color=GRID, linewidth=1)
-    handles = [plt.Rectangle((0, 0), 1, 1, color=BLUE), plt.Rectangle((0, 0), 1, 1, color=ORANGE)]
-    ax.legend(handles, ["In a room (open, search, mark)", "Walking"], frameon=False, ncol=2,
+    handles = [plt.Rectangle((0, 0), 1, 1, color=BLUE), plt.Rectangle((0, 0), 1, 1, color=CARRY),
+               plt.Rectangle((0, 0), 1, 1, color=ORANGE)]
+    ax.legend(handles, ["In a room (open, search, mark)", "Carrying people out (expected)", "Walking"],
+              frameon=False, ncol=3,
               loc="upper left", bbox_to_anchor=(0, -0.3 if len(names) > 1 else -0.5), labelcolor=INK)
     _style(ax, "Seconds since the sweep started", title)
     fig.tight_layout()
@@ -1076,9 +1121,12 @@ def plot_what_if(table, metric="T_change_pct", title=None, top=12):
 def run_tests():
     B = figure1()
 
+    # Tests 1 to 13 check the model WITHOUT carrying people out (carry=False), so they
+    # match the simpler hand solutions. Tests 16 and 17 add the carry-out time.
+
     # Test 1: walking speed and one hallway piece: 1.2 x 0.75 = 0.9 m/s; 5.5 m takes 6.11 s.
     assert abs(walking_speed(P, CLEAR_AIR) - 0.9) < 1e-12
-    S = build(B, P)
+    S = build(B, P, carry=False)
     assert abs(S.time["EW"]["J1"] - 5.5 / 0.9) < 1e-12
 
     # Test 2: room time. Office, clear air: 5 + 30/(2 x 0.5) + 5 = 40 s. Dense smoke (0.5 m):
@@ -1094,12 +1142,12 @@ def run_tests():
     assert abs(side["T"] - hand_T) < 1e-9
 
     # Test 4: trying every plan for the time goal cannot beat the hand answer.
-    best_T = plan_sweep(B, P, goal="time", method="exhaustive")
+    best_T = plan_sweep(B, P, goal="time", method="exhaustive", carry=False)
     assert abs(best_T["T"] - hand_T) < 1e-9
 
     # Test 5: together, T = 30/0.9 + 6 x 25.  Test 6: dense smoke, T = 24/0.45 + 3 x 70.
-    assert abs(plan_sweep(B, P, together=True, goal="time")["T"] - (30 / 0.9 + 6 * 25)) < 1e-9
-    assert abs(plan_sweep(B, P, visibility_m=0.5, goal="time")["T"] - (24 / 0.45 + 3 * 70)) < 1e-9
+    assert abs(plan_sweep(B, P, together=True, goal="time", carry=False)["T"] - (30 / 0.9 + 6 * 25)) < 1e-9
+    assert abs(plan_sweep(B, P, visibility_m=0.5, goal="time", carry=False)["T"] - (24 / 0.45 + 3 * 70)) < 1e-9
 
     # Test 7: stairs. Exit X -- 5 m hall -- stair bottom -- 8 m stairs -- stair top -- 2 m -- door
     # of a 20 m^2 office upstairs. One firefighter: T = 2 x (5/0.9 + 8/(0.5 x 0.75) + 2/0.9) + c,
@@ -1114,7 +1162,7 @@ def run_tests():
     })
     assert check_building(tiny) == ([], [])
     hand_stairs = 2 * (5 / 0.9 + 8 / (0.5 * 0.75) + 2 / 0.9) + 30
-    assert abs(plan_sweep(tiny, P, firefighters=1)["T"] - hand_stairs) < 1e-9
+    assert abs(plan_sweep(tiny, P, firefighters=1, carry=False)["T"] - hand_stairs) < 1e-9
 
     # Test 8: urgency of a Figure 1 office, 180 s after the alarm, no hazard:
     # F = phi((180 - 165)/71) = 0.584; p = 0.02 + 0.98 x 0.416 = 0.428; n = 2p = 0.855;
@@ -1136,7 +1184,7 @@ def run_tests():
     u, c = 0.9, 40
     e, d, s = 6.5 / u, 2 / u, 5.5 / u
     hand_H = w * 2 * (3 * e + 6 * c + 2 * d + s) / 60
-    best_H = plan_sweep(B, P, goal="harm", method="exhaustive")
+    best_H = plan_sweep(B, P, goal="harm", method="exhaustive", carry=False)
     assert abs(best_H["H"] - hand_H) < 1e-9
     assert abs(best_H["T"] - hand_T) < 1e-9          # and it is just as fast as the fastest plan
     end = score(S, ["EW", "EE"], [["R1", "R4", "R2"], ["R3", "R6", "R5"]])
@@ -1147,19 +1195,22 @@ def run_tests():
     # (3, 60), (2, 30): ratios 1/60, 3/60, 2/30 -> order C, B, A; H = (2x30 + 3x90 + 1x150)/60 = 8.
     T11 = SimpleNamespace(starts=["X"], rooms=["A", "B", "C"], door={"A": "X", "B": "X", "C": "X"},
                           time={"X": {"X": 0.0}}, exit_time={"X": 0.0},
-                          cost={"A": 60, "B": 60, "C": 30}, omega={"A": 1, "B": 3, "C": 2})
+                          cost={"A": 60, "B": 60, "C": 30}, omega={"A": 1, "B": 3, "C": 2},
+                          rescue={"A": 0, "B": 0, "C": 0})
     order = min(itertools.permutations(T11.rooms), key=lambda o: evaluate(T11, ["X"], [list(o)])[2])
     assert list(order) == ["C", "B", "A"] and abs(evaluate(T11, ["X"], [list(order)])[2] - 8) < 1e-12
 
     # Test 12: the fast method finds the same best plan as trying every plan on Figure 1,
-    # for both goals and with a hazard, and the lower bounds sit below the best.
+    # for both goals, with and without a hazard and carry-out, and the lower bounds sit
+    # below the best.
     for goal in ("harm", "time"):
         for hz in (None, "R3"):
-            ex = plan_sweep(B, P, goal=goal, hazard_room=hz, method="exhaustive")
-            fa = plan_sweep(B, P, goal=goal, hazard_room=hz, method="fast")
-            assert plan_key(ex["scenario"], ex["starts"], ex["routes"], goal) == \
-                plan_key(fa["scenario"], fa["starts"], fa["routes"], goal)
-            assert ex["bounds"]["H"] <= ex["H"] + 1e-9 and ex["bounds"]["T"] <= ex["T"] + 1e-9
+            for cy in (False, True):
+                ex = plan_sweep(B, P, goal=goal, hazard_room=hz, method="exhaustive", carry=cy)
+                fa = plan_sweep(B, P, goal=goal, hazard_room=hz, method="fast", carry=cy)
+                assert plan_key(ex["scenario"], ex["starts"], ex["routes"], goal) == \
+                    plan_key(fa["scenario"], fa["starts"], fa["routes"], goal)
+                assert ex["bounds"]["H"] <= ex["H"] + 1e-9 and ex["bounds"]["T"] <= ex["T"] + 1e-9
 
     # Test 13: the animation replay (split by side). Halfway along the first 5.5 m piece FF1
     # is at x = 2.75; at 20 s FF1 is in the middle of R1; at T FF1 is out at the east exit.
@@ -1188,9 +1239,36 @@ def run_tests():
     t = pd.DataFrame({"firefighters": [1, 2, 3], "H": [1.0, 0.6, 0.57], "T_s": [300, 150, 140]})
     assert recommend_units(t)[0] == 2
 
+    # Test 16: carry-out time. Expected people carried = a x N; trips = that / (team x q);
+    # one trip = exit distance / v_carry + walk back. Figure 1 office (2 adults, a = 0.02,
+    # q = 1): 0.04 trips. End door R1, 6.5 m from an exit: 0.04 x (6.5/0.2 + 6.5/0.9) = 1.589 s.
+    # Middle door R2, 10 m: 0.04 x (10/0.2 + 10/0.9) = 2.444 s. Infant room with 6 babies
+    # (a = 1, q = 3): 2 trips, 2 x 39.72 = 79.44 s; a pair together carries 6 per trip: 1 trip.
+    Sc = build(B, P)
+    r_end, r_mid = 0.04 * (6.5 / 0.2 + 6.5 / 0.9), 0.04 * (10 / 0.2 + 10 / 0.9)
+    assert abs(Sc.rescue["R1"] - r_end) < 1e-12 and abs(Sc.rescue["R2"] - r_mid) < 1e-12
+    baby = figure1()
+    baby["rooms"].loc[baby["rooms"].room_id == "R1", ["use", "headcount"]] = ["infant", 6]
+    assert abs(build(baby, P).rescue["R1"] - 2 * (6.5 / 0.2 + 6.5 / 0.9)) < 1e-12
+    assert abs(build(baby, P, team_size=2).rescue["R1"] - 1 * (6.5 / 0.2 + 6.5 / 0.9)) < 1e-12
+    assert build(B, P, carry=False).rescue["R1"] == 0
+
+    # Test 17: Figure 1 with carry-out, by hand. Split by end is still best. The harm clock
+    # stops when a room's search ends, so each firefighter's finish times become e + c,
+    # then e + 2c + d + r_end, then e + 3c + d + s + 2 r_end: sum = 3e + 6c + 2d + s + 3 r_end.
+    # T = 24/u + 3c + 2 r_end + r_mid.
+    hand_H_carry = w * 2 * (3 * e + 6 * c + 2 * d + s + 3 * r_end) / 60
+    hand_T_carry = hand_T + 2 * r_end + r_mid
+    best_C = plan_sweep(B, P, goal="harm", method="exhaustive")
+    assert abs(best_C["H"] - hand_H_carry) < 1e-9 and abs(best_C["T"] - hand_T_carry) < 1e-9
+    assert best_C["routes"] == [["R1", "R4", "R2"], ["R3", "R6", "R5"]]
+    row = best_C["table"].iloc[1]                     # FF1's second room, R4
+    assert row.room == "R4" and abs(row.leave_s - row.done_s - round(r_end, 1)) < 0.11
+
     print("All basic-model tests passed.")
-    print(f"Figure 1, clear air: fastest T = {best_T['T']:.1f} s; least harm H = {best_H['H']:.3f} "
+    print(f"Figure 1, clear air, no carry-out: fastest T = {best_T['T']:.1f} s; least harm H = {best_H['H']:.3f} "
           f"with T = {best_H['T']:.1f} s; together T = {30 / 0.9 + 150:.1f} s")
+    print(f"Figure 1, clear air, with carry-out: least harm H = {best_C['H']:.3f} with T = {best_C['T']:.1f} s")
 
 # %% [markdown]
 # ## Demo run
@@ -1202,7 +1280,7 @@ def demo(save_dir=None, show=False):
         best = plan_sweep(building, P, hazard_room=hazard)
         print(f"\n=== {label} (hazard: {hazard}) ===")
         print(best["scenario"].room_table[["room", "use", "headcount", "room_time_s", "expected_inside",
-                                           "minutes_unsurvivable", "urgency"]].to_string(index=False))
+                                           "minutes_unsurvivable", "urgency", "carry_out_s"]].to_string(index=False))
         print(f"Least-harm plan ({best['method']}): H = {best['H']:.3f}, T = {best['T']:.1f} s; "
               f"bounds H >= {best['bounds']['H']:.3f}, T >= {best['bounds']['T']:.1f} s")
         print(best["table"].to_string(index=False))

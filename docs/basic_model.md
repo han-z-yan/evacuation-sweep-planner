@@ -1,6 +1,6 @@
 # The sweep model (Requirements 2 and 3)
 
-Written Dec 4, 2026. Code: `basic_model.py`. Visualizer: `visualizer.py`. All numbers use placeholder parameters until Person 1 freezes the sheet.
+Written Dec 4, 2026; carrying people out added Dec 7. Code: `basic_model.py`. Visualizer: `visualizer.py`. All numbers use placeholder parameters until Person 1 freezes the sheet.
 
 ## Scope
 
@@ -10,7 +10,9 @@ The model answers two things:
 
 The model decides **who checks which rooms, in what order, from which entrance**. Its goal is to **minimize harm**: reach the rooms where people are most at risk first. Ties are broken by the shortest sweep time.
 
-Not in the model yet: a second check of each room (redundancy), finding and carrying people out, smoke or fire that changes during the sweep, communication failure, and sensors. The full model (`docs/model.md`, `sweep_model.py`) already works some of these out. They are candidates for Requirement 4.
+Carrying out people who cannot leave on their own is in the model as an **expected** time (added Dec 7; it can be switched off with `carry=False`).
+
+Not in the model yet: a second check of each room (redundancy), smoke or fire that changes during the sweep, communication failure, and sensors. The full model (`docs/model.md`, `sweep_model.py`) already works some of these out. They are candidates for Requirement 4.
 
 ## Assumptions
 
@@ -37,7 +39,14 @@ Not in the model yet: a second check of each room (redundancy), finding and carr
    - **All other rooms:** D_far.
    - **No hazard located:** every room gets D_far.
 10. **Splitting up.** Firefighters can work separately and never wait for each other. The OSHA two-in, two-out rule covers interior attack on a structural fire, not checking rooms after an alarm (`docs/sources.md`). The model also prices **staying together**: k searchers side by side cover k strips at once, but open and mark each door one after another.
-11. **Finding people is not modeled.** A room takes the same time whether or not someone is in it, and nobody is carried out.
+11. **Searching** takes the same time whether or not someone is in the room.
+12. **Carrying people out** (added Dec 7).
+    - Only people who **cannot leave on their own** are carried: a × N of them, and they are all still inside. People who can walk are told to leave and cost no time.
+    - One firefighter carries q people per trip (adults 1, preschoolers 2, infants 3: placeholders). A team of k together carries k × q.
+    - A trip goes from the room's door to the nearest exit at the carrying speed v_carry, then the firefighter walks back to the same door (a **round trip**) and goes on to the next room.
+    - The model adds the **expected** carry-out time: expected trips × one round trip. Expected trips can be a fraction (0.04 of a trip).
+    - Carrying speed is the same on stairs and in smoke (it is already slow).
+    - The carry-out comes **after** the room's search. The room's own harm stops when its search ends (the people have been found), so the carry-out delays only the rooms after it.
 
 ## Symbols
 
@@ -61,6 +70,11 @@ Not in the model yet: a second check of each room (redundancy), finding and carr
 | κ | vulnerability (by room use) | none | adults 1, children 2 |
 | N | headcount: people normally in the room | people | |
 | D | minutes until the room becomes unsurvivable | min | 3 / 6 / 15 |
+| v_carry | speed when carrying someone out | m/s | 0.2 |
+| q | people one firefighter carries per trip (by room use) | people | adults 1, ages 3–6 2, ages 0–2 3 |
+| d_exit | walking distance from a room's door to the nearest exit | m | 6.5 for a Figure 1 end office |
+| n_carry | expected people carried out of a room | people | |
+| r | expected carry-out time for a room | s | 1.6 for a Figure 1 end office |
 | ω | urgency of a room | people per minute | |
 | C | the moment a room's check finishes | s | |
 | H | harm score | (see below) | |
@@ -79,8 +93,13 @@ Not in the model yet: a second check of each room (redundancy), finding and carr
 | 4b. Still inside | p = a + (1 − a)(1 − F) | 0.02 + 0.98 × 0.416 = 0.428 |
 | 4c. Expected people | n = N × p | 2 × 0.428 = 0.856 |
 | 4d. Urgency | ω = κ × n / D | 1 × 0.856 / 15 = 0.0571 people per minute |
-| 5. Harm | H = Σ ω × C / 60, over all rooms (C in seconds) | |
-| 5. Sweep time | T = the latest of the firefighters' finish times, walking out included | |
+| 5a. Carried out | n_carry = a × N | 0.02 × 2 = 0.04 people |
+| 5b. Trips | trips = n_carry / (k × q) | 0.04 / (1 × 1) = 0.04 |
+| 5c. Carry-out time | r = trips × (d_exit / v_carry + walk back from the exit) | 0.04 × (6.5/0.2 + 6.5/0.9) = 1.59 s |
+| 6. Harm | H = Σ ω × C / 60, over all rooms (C = when the room's search ends, in seconds) | |
+| 6. Sweep time | T = the latest of the firefighters' finish times, carry-outs and walking out included | |
+
+How time runs for one firefighter: walk to the door, do the room (c), **C is now**, carry out (r), walk to the next door, and so on, then walk out. A daycare example: 6 infants, exit 15 m away: 6 / 3 = 2 trips of 15/0.2 + 15/0.9 = 91.7 s, so r = 183 s.
 
 Why the search time is A / (w × v_s): the searcher covers the floor in strips w meters wide. To cover A square meters, they must move along A / w meters of strip, at v_s meters per second.
 
@@ -111,7 +130,7 @@ plans:
 Figure 1 with 2 firefighters: 3 × 720 × 7 = 15,120 plans, under a second. The model tries every plan when there are at most 300,000.
 
 **Large buildings: the fast method.**
-1. **Greedy start.** The firefighter who is free soonest takes the room with the most urgency per second of effort, ω / (walk + c). In fastest mode, they take the nearest room. This is done for every choice of starting points; the 3 best are kept.
+1. **Greedy start.** The firefighter who is free soonest takes the room with the most urgency per second of effort, ω / (walk + c + r). In fastest mode, they take the nearest room. This is done for every choice of starting points; the 3 best are kept.
 2. **Small changes.** Try every single change:
    - move one room to another place in any route
    - swap two rooms
@@ -132,18 +151,18 @@ On the 11-room test building, five times as many restarts found nothing better.
 
 **Lower bounds (numbers no plan can beat).** Let earliest_r be the walk from the best starting point straight to room r, plus c_r: the soonest that room's check could possibly finish.
 - H ≥ Σ ω_r × earliest_r / 60
-- T ≥ earliest_r + the walk out, for every room
-- T ≥ (total room time) / m, because someone must do at least an equal share of the room work.
+- T ≥ earliest_r + r_r + the walk out, for every room
+- T ≥ (total room time + total carry-out time) / m, because someone must do at least an equal share of that work.
 
 These bounds are loose: on Figure 1, H ≥ 0.277 against a true best of 0.518. On small buildings, trying every plan is the benchmark.
 
-**Ordering rule (Smith's rule).** For one firefighter with no walking between rooms, H is smallest when the rooms are taken in order of ω / c, largest first.
+**Ordering rule (Smith's rule).** For one firefighter with no walking between rooms, H is smallest when the rooms are taken in order of ω / (c + r), largest first. (Without carry-out, r = 0 and the rule is ω / c.)
 
 Proof:
-1. Take two neighbors, i then j, starting at time t.
-2. Their harm is ω_i(t + c_i) + ω_j(t + c_i + c_j).
-3. Swapped, it is ω_j(t + c_j) + ω_i(t + c_j + c_i).
-4. The difference (first minus second) is ω_j c_i − ω_i c_j. So i should go first when ω_i / c_i ≥ ω_j / c_j.
+1. Take two neighbors, i then j, starting at time t. A room's harm counts at the end of its search; its carry-out delays the next room.
+2. Their harm is ω_i(t + c_i) + ω_j(t + c_i + r_i + c_j).
+3. Swapped, it is ω_j(t + c_j) + ω_i(t + c_j + r_j + c_i).
+4. The difference (first minus second) is ω_j(c_i + r_i) − ω_i(c_j + r_j). So i should go first when ω_i / (c_i + r_i) ≥ ω_j / (c_j + r_j).
 
 The greedy start uses this ratio, with the walk added to c.
 
@@ -154,6 +173,8 @@ The greedy start uses this ratio, with the walk added to c.
 The group's rule picks the smallest number for which **one more firefighter improves both H and T by less than 10%**. "Fewer than optimal responders" (Requirement 4) is the row above the recommended one.
 
 ## Hand solutions for Figure 1
+
+The first hand solutions leave out carry-out (the model with `carry=False`); "With carry-out" then adds it. Staying together, smoke and stairs below are also without carry-out.
 
 Let u = 0.9 m/s and c = 40 s, and define three walking times:
 - e = 6.5/u: an exit to the nearest door
@@ -175,43 +196,48 @@ Many plans tie (344 of 15,120).
 
 This plan is also as fast as the fastest plan: T = 146.7 s. Each firefighter still walks 24 m. So in Figure 1, putting people first costs no time. Trying every plan confirms both numbers.
 
+**With carry-out.** Each end office (doors at 5.5 m and 12.5 m, 6.5 m from an exit) adds r_end = 0.04 × (6.5/0.2 + 6.5/0.9) = 1.589 s; each middle office (door at 9 m, 10 m from either exit) adds r_mid = 0.04 × (10/0.2 + 10/0.9) = 2.444 s. Split by end is still the best plan (trying every plan agrees). The harm clock stops at the end of each search, so each firefighter's finish times are e + c, then e + 2c + d + r_end, then e + 3c + d + s + 2r_end:
+- H = ω × 2 × (3e + 6c + 2d + s + 3r_end) / 60 = **0.527**
+- T = 24/u + 3c + 2r_end + r_mid = **152.3 s**
+
 **Staying together.** T = 30/u + 6c_pair = 183.3 s, with c_pair = 25 s. Splitting up wins by 6/u + 3(t_door + t_mark) for any parameter values.
 
 **Smoke.** T = 24/u(V) + 3c(V). In dense smoke (V = 0.5 m), u = 0.45 and c = 70, so T = 263.3 s.
 
 **Stairs (test 7).** An office of 20 m² sits up 8 m of stairs: 5 m of hallway to the stairs, then 2 m from the stair top to the door. One firefighter takes T = 2 × (5/0.9 + 8/(0.5 × 0.75) + 2/0.9) + 30 = 88.2 s.
 
-## Results (placeholder parameters)
+## Results (placeholder parameters, carry-out included unless stated)
 
 **Figure 1, clear air, no hazard:**
 
-| Firefighters | Best starts | H | T |
-|---|---|---|---|
-| 1 | west exit | 0.894 | 273.3 s |
-| 2 | one at each exit | 0.518 | 146.7 s |
-| 3 | two west, one east | 0.397 | 104.4 s |
-| 4 | one west, three east | 0.357 | 96.7 s |
+| Firefighters | Best starts | H | T | H, no carry-out | T, no carry-out |
+|---|---|---|---|---|---|
+| 1 | west exit | 0.921 | 284.6 s | 0.894 | 273.3 s |
+| 2 | one at each exit | 0.527 | 152.3 s | 0.518 | 146.7 s |
+| 3 | two west, one east | 0.402 | 108.5 s | 0.397 | 104.4 s |
+| 4 | one west, three east | 0.360 | 99.8 s | 0.357 | 96.7 s |
 
-Going from 3 to 4 firefighters improves T by 7% but H by 10.1%, which is just over the 10% line. So the rule does not settle on a number up to 4 here.
+Going from 3 to 4 firefighters improves T by 8% but H by 10.4%, which is just over the 10% line. So the rule does not settle on a number up to 4 here. Carry-out barely matters in Figure 1 (offices of adults).
 
 **Figure 1, smoke (2 firefighters, split up / together):**
 
 | Smoke | H split | T split | H together | T together |
 |---|---|---|---|---|
-| Clear air | 0.518 | 146.7 s | 0.595 | 183.3 s |
-| Smoke (5 m) | 0.579 | 173.3 s | 0.690 | 216.7 s |
-| Dense smoke (0.5 m) | 0.922 | 263.3 s | 0.989 | 306.7 s |
+| Clear air | 0.527 | 152.3 s | 0.608 | 189.0 s |
+| Smoke (5 m) | 0.590 | 180.0 s | 0.705 | 223.3 s |
+| Dense smoke (0.5 m) | 0.932 | 270.0 s | 1.005 | 313.3 s |
 
 **Test building (two floors, kitchen fire in R104, 2 firefighters).** This is a made-up building for checking the code, not Person 4's buildings.
 
-| Goal | H | T |
-|---|---|---|
-| Least harm | **16.64** | 500.9 s |
-| Fastest | 25.88 | **447.6 s** |
+| Goal | H | T | H, no carry-out | T, no carry-out |
+|---|---|---|---|---|
+| Least harm | **19.42** | 632.7 s | **16.64** | 500.9 s |
+| Fastest | 28.74 | **588.5 s** | 25.88 | **447.6 s** |
 
-- The least-harm plan checks the infant room, both preschool rooms and the kitchen first.
-- Putting people first costs 53 s of sweep time (+12%) and cuts harm by 36%.
-- It gives the report a clear trade-off: in Figure 1, safety costs nothing; in a building with a daycare and a fire, it costs about a minute.
+- The least-harm plan checks the infant room and both preschool rooms first, then the kitchen.
+- With carry-out, putting people first costs 44 s of sweep time (+7.5%) and cuts harm by 32%. Without carry-out it was +12% time and −36% harm.
+- Carry-out matters here: the infant room (6 infants, 2 trips) adds 61 s and each preschool room (2 children likely carried, 1 trip, exit 13 m away) adds 79 s. The sweep takes about 2 minutes longer than without carry-out.
+- It gives the report a clear trade-off: in Figure 1, safety costs nothing; in a building with a daycare and a fire, it costs under a minute.
 
 ## Building layouts (format A)
 
@@ -234,10 +260,33 @@ The building check reports, in plain words:
 - points joined to nothing
 - a building with no people at all
 
+## Built-in example scenarios (`examples.py`, added Dec 7)
+
+Made-up buildings with typical sizes, for trying the model. They are **not** buildings 2 and 3, and their sizes and headcounts are guesses, not sourced values. Each is a straight hallway with rooms on both sides, built by `corridor_building()` in layout format A. The app offers them as "Realistic scenario: …" and fills in the suggested hazard, team and smoke.
+
+| Scenario | Floors, rooms, people | Suggested situation | Method | Least harm H | T |
+|---|---|---|---|---|---|
+| Daycare center | 1, 7, 50 (8 infants) | kitchen fire, 2 firefighters | try every plan (120,960) | 23.5 | 10.1 min |
+| School wing | 1, 9, 154 | cafeteria kitchen fire, 3 firefighters | fast method | 46.1 | 9.9 min |
+| Office and labs | 2, 12, 34 | gas leak in the chemistry lab, 2 firefighters | fast method | 6.6 | 11.6 min |
+| Warehouse | 1, 6, 19 | fire in warehouse A, 5 m visibility, 2 firefighters | try every plan | 9.4 | 19.6 min |
+| 10-story office tower | 10, 59, 402 | break room fire on floor 6, 4 firefighters | fast method, quick setting | 278.0 | 56.8 min |
+
+All with carry-out and placeholder parameters.
+
+**How long the tower takes to plan (Dec 7, this Mac).** There are about 10^85 possible plans, so only the fast method works.
+
+| Firefighters | 8 random restarts | No restarts (quick setting) | Everyone out |
+|---|---|---|---|
+| 2 | 37 s, H = 522.0 | 5.2 s, H = 525.3 | 105 min |
+| 4 | 11.4 min, H = 277.4 | 7.7 s, H = 278.0 | 56 min |
+
+The random restarts are almost all of the time and improve H by under 1% here. So for buildings with more than 20 rooms the app skips them (quick setting), and its Team size, Smoke and Sensitivity tabs wait for a switch, because each re-plans the building many times. Carrying people down from high floors is slow (about 100 m at 0.2 m/s from floor 10), so v_carry matters a lot in tall buildings.
+
 ## The visualizer
 
 `visualizer.py` only displays results from this model:
-- **Plan:** the floors side by side, with the animated sweep.
+- **Plan:** the floors side by side, with the animated sweep. A sidebar switch turns carry-out on or off; the timeline shows carry-outs as pale bars and the plan cards show each room's carry-out time.
 - **How many firefighters:** the 10% rule and its chart.
 - **Smoke comparison and What-if:** effects on H and T.
 - **Building check:** editable tables with the drawing.
@@ -249,6 +298,8 @@ The animation replays a plan second by second. That is bookkeeping, not new math
 
 1. Walking speed 0.9 m/s; the 5.5 m hallway piece takes 6.11 s.
 2. Room times: 40 s (office), 70 s (dense smoke), 25 s (pair), 70 s (preschool room, 1 m strip).
+Tests 1 to 13 run with `carry=False`, to match the hand solutions without carry-out.
+
 3. Split by side scores 24/0.9 + 3 × 40 = 146.67 s.
 4. Trying every plan (fastest mode) finds nothing better than 146.67 s.
 5. Together: 30/0.9 + 6 × 25 = 183.33 s.
@@ -258,10 +309,14 @@ The animation replays a plan second by second. That is bookkeeping, not new math
 9. Hazard in R3: R3 gets D = 3 min; R1 (door 9 m away by walking) gets D = 6 min.
 10. Least harm in Figure 1 equals the split-by-end hand formula, H = 0.518, with T = 146.67 s.
 11. Smith's rule: rooms with (urgency, time) (1, 60), (3, 60), (2, 30) go in order C, B, A, with H = 8.
-12. The fast method matches trying every plan on Figure 1 (both goals, with and without a hazard); the lower bounds sit below the best.
+12. The fast method matches trying every plan on Figure 1 (both goals, with and without a hazard, with and without carry-out); the lower bounds sit below the best.
 13. The animation replay puts FF1 in the right place at three moments.
 14. The building check catches a door with no way out and a stair with no length, and passes Figure 1 and the test building.
 15. The 10% rule picks 2 on a made-up table.
+16. Carry-out times: 1.589 s (Figure 1 end office), 2.444 s (middle office), 79.44 s (6 infants, 2 trips), 39.72 s for a pair (1 trip), 0 with carry-out off.
+17. Figure 1 with carry-out: split by end, H = 0.527 and T = 152.3 s, as by hand.
+
+On Dec 7 the fast method was also checked against trying every plan on 80 random Figure 1 cases with carry-out (random room types including daycare rooms, headcounts 0–12, hazards, smoke, 2 or 3 firefighters, both goals): it matched all 80.
 
 ## Choices to confirm (these belong to the group)
 
@@ -279,10 +334,12 @@ The animation replays a plan second by second. That is bookkeeping, not new math
 9. The sweep starts 180 s after the alarm; occupants leave independently.
 10. Firefighters start at exits unless told otherwise.
 11. The 10% rule for the number of firefighters.
+12. Carry-out (decided by Han on Dec 7): only people who cannot leave on their own are carried; q = 1 / 2 / 3 per trip for adults / preschoolers / infants; the harm clock stops when the search ends; trips are round trips back to the same door. Still to source: v_carry and q.
 
 ## Weaknesses to mention in the report
 
-- Nobody is ever found or carried out, so a room full of people takes as long as an empty one.
+- Searching takes as long in a full room as in an empty one.
+- Carry-out uses expected trips (a fraction of a trip can happen), always walks back to the same door instead of going straight on to the next room (slightly too slow), and ignores the few meters inside the room and slower carrying on stairs. The time spent being carried through a smoky hallway does not count as harm.
 - Smoke and danger do not change during the sweep, and the fire does not spread.
 - Urgency uses expected values. A room with a 50% chance of one person counts the same as half a person.
 - H grows in a straight line with time, even after a room has become unsurvivable.

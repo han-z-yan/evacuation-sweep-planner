@@ -69,7 +69,7 @@
   <div style="height: 14px"></div>
   <div class="small">MAT690 Mathematical Modeling · HiMCM 2025 Problem A: Emergency Evacuation Sweeps</div>
   <h1>Sweep Planner</h1>
-  <div class="sub">How to use it, and the math behind it · team guide · December 4, 2026</div>
+  <div class="sub">How to use it, and the math behind it · team guide · updated December 7, 2026</div>
 
   <div class="linkbox">
     <div class="small" style="margin-bottom:3px">Code, data and this guide:</div>
@@ -88,12 +88,9 @@
   <b>Requirement 2</b>: the basic scenario, two firefighters in Figure 1.
   <b>Requirement 3</b>: any building, the order of rooms, the best number of firefighters and their
   starting points, and the minimum time.
-  It also gives a head start on <b>Requirement 4</b>:
-  <ul>
-    <li>high-risk rooms are prioritized</li>
-    <li>it shows what happens with fewer firefighters than the best number</li>
-    <li>smoke is modeled</li>
-  </ul></p>
+  It also gives a head start on <b>Requirement 4</b>: high-risk rooms are prioritized, it shows what happens
+  with fewer firefighters than the best number, smoke is modeled, and firefighters carry out people who can't
+  leave on their own.</p>
 
   <div class="note"><b>Every number in this guide uses placeholder parameters.</b> They change when
   Person 1 freezes the parameter sheet. Do not quote them in the report as sourced facts.</div>
@@ -105,9 +102,9 @@
       <li>Reading a plan</li><li>Team size, smoke and sensitivity</li>
       <li>Making your own building</li><li>Exporting for the report</li></ol></div>
     <div><b>Part 2: The math</b>
-      <ol type="a" style="margin-top:2px"><li>The model in five steps</li><li>Symbols and parameters</li>
+      <ol type="a" style="margin-top:2px"><li>The model in six steps</li><li>Symbols and parameters</li>
       <li>Steps 1–3: network, walking, room time</li><li>Step 4: who is inside, and urgency</li>
-      <li>Step 5: scoring a plan (harm H and time T)</li><li>Finding the best plan</li>
+      <li>Steps 5–6: carrying people out; scoring a plan (H and T)</li><li>Finding the best plan</li>
       <li>Hand solutions for Figure 1</li><li>Results so far</li>
       <li>Assumptions and weaknesses</li></ol></div>
   </div>
@@ -173,19 +170,24 @@ streamlit run visualizer.py</pre></div>
 <div class="page">
   <h3>1b. A tour of the page</h3>
   <img class="shot" src="guide_images/overview.jpg" style="width:92%">
-  <p class="cap">The Plan tab for the two-floor test building, with a kitchen fire (R104) and two firefighters.</p>
+  <p class="cap">The Plan tab for the two-floor test building, with a kitchen fire (R104) and two firefighters.
+  (Screenshot from before carry-out was added, so its numbers are lower than the app shows now.)</p>
 
   <div class="two">
   <div>
   <h4>Sidebar: the scenario</h4>
   <table>
     <tr><th>Control</th><th>What it does</th></tr>
-    <tr><td>Building</td><td><i>Figure 1</i> (the problem's basic scenario), <i>Test building</i> (a made-up two-floor
-      daycare, used to check the code; not building 2 or 3), or <i>Upload a workbook</i> (your own building, see 1e).</td></tr>
+    <tr><td>Building</td><td><i>Figure 1</i> (the problem's basic scenario); five <i>Realistic scenarios</i> (daycare,
+      school wing, office and labs, warehouse, 10-story tower: made-up layouts with typical sizes, each with a
+      suggested hazard, team and smoke); <i>Test building</i> (made up to check the code); or <i>Upload a
+      workbook</i> (your own building, see 1e). None of these is building 2 or 3.</td></tr>
     <tr><td>Goal</td><td><b>Least harm</b>: urgent rooms first, then fastest. <b>Fastest</b>: everyone out soonest, then least harm.</td></tr>
     <tr><td>Firefighters</td><td>How many, and whether they <i>split up</i> or <i>stay together</i> as one team.</td></tr>
     <tr><td>Hazard</td><td>The room with the fire or gas leak. It and nearby rooms become urgent.</td></tr>
     <tr><td>Visibility</td><td>Smoke. 30 m is clear air; below 10 m walking slows; below about 1 m searching slows too.</td></tr>
+    <tr><td>Carry out</td><td>On (default): after searching a room, the firefighter carries out the people who can't
+      leave on their own, and the expected time is added (2e).</td></tr>
     <tr><td>More settings</td><td>Where firefighters may enter (default: every exit), seconds since the alarm,
       planning method, animation speed.</td></tr>
   </table>
@@ -214,6 +216,9 @@ streamlit run visualizer.py</pre></div>
     <li><b>Plan quality</b>: either <i>Best possible</i> (every plan was checked) or <i>Fast method</i> (too many to
     check; the fast method matched the true best in 120 of 120 tests).</li>
   </ul>
+  <div class="tip">Big buildings (more than 20 rooms, like the 10-story tower): the fast method skips its random
+  restarts (“quick setting”), and the Team size, Smoke and Sensitivity tabs wait for a <b>Run</b> switch, because
+  each one plans the whole building many times.</div>
 </div>
 
 <div class="page">
@@ -235,10 +240,11 @@ streamlit run visualizer.py</pre></div>
         room time, and who checks it.</li>
         <li><b>“The plan”</b> panel on the right lists each firefighter's stops with their times. It is the
         same plan in words.</li>
-        <li>The <b>Timeline</b> below shows each firefighter's rooms as bars; grey gaps are walking.</li>
+        <li>The <b>Timeline</b> below shows each firefighter's rooms as bars; grey gaps are walking; pale bars are
+        carrying people out. The plan cards show each room's carry-out time.</li>
       </ul>
-      <div class="tip">Try this: set the goal to <b>Fastest</b> with the kitchen fire. The time drops from 8:21 to
-      7:28, but the daycare rooms are reached later, and harm rises from 16.6 to 25.9. That trade-off is one of
+      <div class="tip">Try this: set the goal to <b>Fastest</b> with the kitchen fire. The time drops from 10:33 to
+      9:48, but the daycare rooms are reached later, and harm rises from 19.4 to 28.7. That trade-off is one of
       our main findings.</div>
     </div>
   </div>
@@ -328,14 +334,16 @@ streamlit run visualizer.py</pre></div>
     <div><b>2 Walking</b>Time on each line; fastest path between any two points</div>
     <div><b>3 Room time</b>Open door + search floor + mark door</div>
     <div><b>4 Urgency</b>Who is likely inside, how vulnerable, how soon unsurvivable</div>
-    <div><b>5 Plan</b>Choose routes that minimize harm, then time</div>
+    <div><b>5 Carry out</b>Expected time to carry out people who can't leave</div>
+    <div><b>6 Plan</b>Choose routes that minimize harm, then time</div>
   </div>
-  <p>Steps 1–4 turn the building and the situation into numbers. Step 5 searches over plans. A <b>plan</b> gives
+  <p>Steps 1–5 turn the building and the situation into numbers. Step 6 searches over plans. A <b>plan</b> gives
   each firefighter a starting point (entrance) and an ordered list of rooms. Each firefighter does the
   following, never waiting for anyone:
   <ol>
     <li>Walk to the first room's door.</li>
     <li>Do the room (open, search, mark).</li>
+    <li>Carry out anyone who can't leave on their own, and walk back to the door (expected time).</li>
     <li>Walk to the next door, and repeat.</li>
     <li>After the last room, walk out by the nearest exit.</li>
   </ol></p>
@@ -358,13 +366,16 @@ streamlit run visualizer.py</pre></div>
     <tr><td class="m">D</td><td>minutes until unsurvivable: hazard room, near it (≤ 10 m), elsewhere</td><td class="n">3, 6, 15</td><td>min</td></tr>
     <tr><td class="m">N</td><td>headcount: people normally in the room</td><td class="n">input</td><td>people</td></tr>
     <tr><td class="m">A</td><td>room floor area = width × depth</td><td class="n">input</td><td>m²</td></tr>
+    <tr><td class="m">v<sub>carry</sub></td><td>speed when carrying someone out</td><td class="n">0.2</td><td>m/s</td></tr>
+    <tr><td class="m">q</td><td>people one firefighter carries per trip: adults, ages 3–6, ages 0–2</td><td class="n">1, 2, 3</td><td>people</td></tr>
   </table>
   <p>Output symbols:
   <ul>
     <li><span class="m">u</span>: walking speed used in the model</li>
     <li><span class="m">c</span>: time for one room</li>
     <li><span class="m">ω</span>: urgency of a room</li>
-    <li><span class="m">C</span>: the moment a room's check finishes</li>
+    <li><span class="m">r</span>: expected carry-out time of a room</li>
+    <li><span class="m">C</span>: the moment a room's search finishes</li>
     <li><span class="m">H</span>: harm score</li>
     <li><span class="m">T</span>: when the last firefighter is out</li>
   </ul></p>
@@ -433,10 +444,26 @@ streamlit run visualizer.py</pre></div>
 </div>
 
 <div class="page">
-  <h3>2e. Step 5: scoring a plan</h3>
+  <h3>2e. Step 5: carrying people out</h3>
   <div class="formula">
-    <span class="eq">C<sub>r</sub> = the moment room r's check finishes (seconds from the start of the sweep)</span>
-    <span class="eq">T = the latest moment any firefighter walks out</span>
+    <span class="eq">n<sub>carry</sub> = a · N                       people who can't leave on their own (all still inside)</span>
+    <span class="eq">trips = n<sub>carry</sub> ÷ (k · q)               k = searchers together, q = people per trip</span>
+    <span class="eq">r = trips × ( d<sub>exit</sub> ÷ v<sub>carry</sub> + walk back )     d<sub>exit</sub> = distance to the nearest exit</span>
+    <span class="why">Example, Figure 1 end office: 0.04 × (6.5 ÷ 0.2 + 6.5 ÷ 0.9) = 1.59 s. A room with 6 infants, 15 m from an
+    exit: 2 trips × (75 + 16.7) = 183 s.</span>
+  </div>
+  <ul>
+    <li>People who can walk are told to leave and cost no time. Only the a · N who can't are carried.</li>
+    <li>Each trip goes to the nearest exit and back to the same door (a round trip). It's an <b>expected</b>
+    time, so a fraction of a trip can happen (0.04 of a trip in a Figure 1 office).</li>
+    <li>The carry-out comes after the search. The room's people count as reached when its search ends, so the
+    carry-out only delays the rooms after it.</li>
+  </ul>
+
+  <h3>Step 6: scoring a plan</h3>
+  <div class="formula">
+    <span class="eq">C<sub>r</sub> = the moment room r's search finishes (seconds from the start of the sweep)</span>
+    <span class="eq">T = the latest moment any firefighter walks out (carry-outs included)</span>
     <span class="eq">H = Σ over all rooms of  ω<sub>r</sub> · C<sub>r</sub> ÷ 60</span>
   </div>
   <p><b>What H means.</b> Write each term as κ · n · (C ÷ D):
@@ -462,7 +489,7 @@ streamlit run visualizer.py</pre></div>
   <h4>Large buildings: the fast method</h4>
   <ol>
     <li><b>Greedy start.</b> The firefighter who is free soonest takes the room with the most urgency per second of
-    effort, ω ÷ (walk + c). In fastest mode, they take the nearest room. This is done for every choice of entrances.</li>
+    effort, ω ÷ (walk + c + r). In fastest mode, they take the nearest room. This is done for every choice of entrances.</li>
     <li><b>Small changes.</b> Try every single change:
       <ul>
         <li>move one room to another place in any route</li>
@@ -472,7 +499,8 @@ streamlit run visualizer.py</pre></div>
       </ul>
       Keep the best change if it improves the goal, and repeat until no single change helps.</li>
     <li><b>Restarts.</b> Repeat step 2 from 8 random plans as well, and keep the best result. A fixed random seed makes
-    it repeatable.</li>
+    it repeatable. (For buildings over 20 rooms the app skips these restarts: on the 10-story tower that cut
+    planning from 11 minutes to 8 seconds, for a plan 0.2% worse.)</li>
   </ol>
   <p><b>How good is it?</b> I ran 120 random cases that are small enough to also try every plan:
   <ul>
@@ -482,30 +510,31 @@ streamlit run visualizer.py</pre></div>
     <li>random hazards</li>
     <li>both goals</li>
   </ul>
-  The fast method found the true best plan in <b>120 of 120</b>.</p>
+  The fast method found the true best plan in <b>120 of 120</b>, and in 80 of 80 more random cases with carry-out.</p>
 
   <h4>Lower bounds (numbers no plan can beat)</h4>
   <p>Let earliest<sub>r</sub> = the walk from the best entrance straight to room r, plus c<sub>r</sub>. No plan can
   finish room r sooner than that.</p>
   <div class="formula">
     <span class="eq">H ≥ Σ ω<sub>r</sub> · earliest<sub>r</sub> ÷ 60</span>
-    <span class="eq">T ≥ earliest<sub>r</sub> + walk out, for every room        T ≥ (total room time) ÷ m</span>
-    <span class="why">The last bound holds because someone must do at least an equal share of the room work.
-    These bounds are loose: Figure 1 has H ≥ 0.277 against a true best of 0.518.</span>
+    <span class="eq">T ≥ earliest<sub>r</sub> + r<sub>r</sub> + walk out, for every room        T ≥ (total room time + carry-outs) ÷ m</span>
+    <span class="why">The last bound holds because someone must do at least an equal share of the work.
+    These bounds are loose: Figure 1 has H ≥ 0.277 against a true best of 0.527.</span>
   </div>
 
   <h4>Ordering rule (Smith's rule)</h4>
   <div class="proof avoid">For one firefighter with no walking between rooms, H is smallest when rooms are taken in order of
-  ω ÷ c, largest first.
+  ω ÷ (c + r), largest first. (Without carry-out, r = 0 and the rule is ω ÷ c.)
   <ol>
-    <li>Take two neighboring rooms i then j, starting at time t.</li>
-    <li>Their harm is ω<sub>i</sub>(t + c<sub>i</sub>) + ω<sub>j</sub>(t + c<sub>i</sub> + c<sub>j</sub>).</li>
-    <li>Swapped, it is ω<sub>j</sub>(t + c<sub>j</sub>) + ω<sub>i</sub>(t + c<sub>j</sub> + c<sub>i</sub>).</li>
-    <li>The first minus the second is ω<sub>j</sub>c<sub>i</sub> − ω<sub>i</sub>c<sub>j</sub>. So i should go first
-    exactly when ω<sub>i</sub> ÷ c<sub>i</sub> ≥ ω<sub>j</sub> ÷ c<sub>j</sub>. ∎</li>
+    <li>Take two neighboring rooms i then j, starting at time t. A room counts when its search ends; its carry-out
+    delays the next room.</li>
+    <li>Their harm is ω<sub>i</sub>(t + c<sub>i</sub>) + ω<sub>j</sub>(t + c<sub>i</sub> + r<sub>i</sub> + c<sub>j</sub>).</li>
+    <li>Swapped, it is ω<sub>j</sub>(t + c<sub>j</sub>) + ω<sub>i</sub>(t + c<sub>j</sub> + r<sub>j</sub> + c<sub>i</sub>).</li>
+    <li>The first minus the second is ω<sub>j</sub>(c<sub>i</sub> + r<sub>i</sub>) − ω<sub>i</sub>(c<sub>j</sub> + r<sub>j</sub>).
+    So i should go first exactly when ω<sub>i</sub> ÷ (c<sub>i</sub> + r<sub>i</sub>) ≥ ω<sub>j</sub> ÷ (c<sub>j</sub> + r<sub>j</sub>). ∎</li>
   </ol>
   <span class="small">Check (test 11): rooms with (ω, c) = (1, 60), (3, 60), (2, 30) have ratios 1/60, 3/60, 2/30. So the
-  order is C, B, A, with H = (2·30 + 3·90 + 1·150) ÷ 60 = 8. The greedy start uses this ratio, with the walk added to c.</span></div>
+  order is C, B, A, with H = (2·30 + 3·90 + 1·150) ÷ 60 = 8. The greedy start uses this ratio, with the walk added.</span></div>
 
   <h4>Team size rule</h4>
   <p>The planner finds the best plan for 1, 2, …, m firefighters, each with its own best entrances. The recommended
@@ -515,7 +544,8 @@ streamlit run visualizer.py</pre></div>
 
 <div class="page">
   <h3>2g. Hand solutions for Figure 1 (be able to do these without AI)</h3>
-  <p>Clear air, u = 0.9 m/s, c = 40 s. Three walking times:
+  <p>First without carry-out (the model with carry-out switched off), then with it. Clear air, u = 0.9 m/s,
+  c = 40 s. Three walking times:
   <ul>
     <li><b>e</b> = 6.5/u = 7.22 s, from an exit to the nearest door</li>
     <li><b>d</b> = 2/u = 2.22 s, straight across the hallway</li>
@@ -549,7 +579,13 @@ streamlit run visualizer.py</pre></div>
   <p>Each firefighter still walks 24 m, so <b>in Figure 1, putting people first costs no time at all</b>. Trying every
   plan confirms both numbers (test 10).</p>
 
-  <h4>Other cases</h4>
+  <h4>With carry-out: H = 0.527, T = 152.3 s</h4>
+  <p>Each end office adds r<sub>end</sub> = 0.04 × (6.5/0.2 + 6.5/0.9) = 1.59 s and each middle office
+  r<sub>mid</sub> = 0.04 × (10/0.2 + 10/0.9) = 2.44 s. Split by end is still best. Finish times become e + c,
+  e + 2c + d + r<sub>end</sub>, e + 3c + d + s + 2r<sub>end</sub>, so</p>
+  <div class="formula"><span class="eq">H = ω × 2 × (3e + 6c + 2d + s + 3r<sub>end</sub>) ÷ 60 = 0.527      T = 24/u + 3c + 2r<sub>end</sub> + r<sub>mid</sub> = 152.3 s</span></div>
+
+  <h4>Other cases (without carry-out)</h4>
   <table>
     <tr><th>Case</th><th>Formula</th><th class="n">Result</th></tr>
     <tr><td>Stay together (pair)</td><td>T = 30/u + 6 c<sub>pair</sub>, with c<sub>pair</sub> = 25 s</td><td class="n">183.3 s</td></tr>
@@ -561,43 +597,55 @@ streamlit run visualizer.py</pre></div>
 </div>
 
 <div class="page">
-  <h3>2h. Results so far (placeholder parameters)</h3>
+  <h3>2h. Results so far (placeholder parameters, carry-out on)</h3>
   <div class="two">
     <div>
       <h4>Figure 1, clear air, no hazard</h4>
       <table>
         <tr><th class="n">Firefighters</th><th>Best entrances</th><th class="n">H</th><th class="n">T</th></tr>
-        <tr><td class="n">1</td><td>west</td><td class="n">0.894</td><td class="n">273.3 s</td></tr>
-        <tr><td class="n">2</td><td>one at each exit</td><td class="n">0.518</td><td class="n">146.7 s</td></tr>
-        <tr><td class="n">3</td><td>two west, one east</td><td class="n">0.397</td><td class="n">104.4 s</td></tr>
-        <tr><td class="n">4</td><td>one west, three east</td><td class="n">0.357</td><td class="n">96.7 s</td></tr>
+        <tr><td class="n">1</td><td>west</td><td class="n">0.921</td><td class="n">284.6 s</td></tr>
+        <tr><td class="n">2</td><td>one at each exit</td><td class="n">0.527</td><td class="n">152.3 s</td></tr>
+        <tr><td class="n">3</td><td>two west, one east</td><td class="n">0.402</td><td class="n">108.5 s</td></tr>
+        <tr><td class="n">4</td><td>one west, three east</td><td class="n">0.360</td><td class="n">99.8 s</td></tr>
       </table>
-      <p class="small">Going from 3 to 4 firefighters improves T by 7% but H by 10.1%, just over the line. So the 10%
+      <p class="small">Going from 3 to 4 firefighters improves T by 8% but H by 10.4%, just over the line. So the 10%
       rule does not settle on a number up to 4 here.</p>
     </div>
     <div>
       <h4>Test building, kitchen fire (R104), 2 firefighters</h4>
       <table>
         <tr><th>Goal</th><th class="n">H</th><th class="n">T</th></tr>
-        <tr><td>Least harm</td><td class="n"><b>16.64</b></td><td class="n">500.9 s (8:21)</td></tr>
-        <tr><td>Fastest</td><td class="n">25.88</td><td class="n"><b>447.6 s</b> (7:28)</td></tr>
+        <tr><td>Least harm</td><td class="n"><b>19.42</b></td><td class="n">632.7 s (10:33)</td></tr>
+        <tr><td>Fastest</td><td class="n">28.74</td><td class="n"><b>588.5 s</b> (9:48)</td></tr>
       </table>
-      <p class="small">The least-harm plan clears the infant room, both preschool rooms and the kitchen first.
-      Putting people first costs 53 s (+12%) and cuts harm by 36%. This is a made-up building for checking the
-      code, not building 2 or 3.</p>
+      <p class="small">The least-harm plan clears the infant room and both preschool rooms first. Putting people
+      first costs 44 s (+7.5%) and cuts harm by 32%. Carrying the children out adds about 2 minutes to the sweep.
+      This is a made-up building for checking the code, not building 2 or 3.</p>
     </div>
   </div>
   <p><b>What drives the results.</b>
   <ul>
-    <li>In clear air, time inside rooms is most of the sweep. In Figure 1, walking is 27 s of 147 s.</li>
+    <li>In clear air, time inside rooms is most of the sweep. In Figure 1, walking is 27 s of about 150 s.</li>
     <li>So <b>search speed and strip width</b> move T the most.</li>
     <li>For harm, the <b>pre-evacuation delay</b>, the <b>minutes-until-unsurvivable values</b> and <b>child
     vulnerability</b> also matter a lot.</li>
     <li>Walking speed barely matters.</li>
   </ul></p>
   <p><b>Something to look into.</b> In the test building, staying together gives <i>lower</i> harm than splitting up
-  (7.1 against 7.8 in clear air, no hazard), but a later finish (11.3 against 8.6 minutes). Two searchers side by
+  (9.12 against 9.18 in clear air, no hazard), but a later finish (13.5 against 10.8 minutes). Two searchers side by
   side clear the slow daycare rooms twice as fast. Check whether this holds in buildings 2 and 3.</p>
+
+  <h4>Example scenarios (made-up layouts, typical sizes)</h4>
+  <table>
+    <tr><th>Scenario</th><th>Situation</th><th class="n">Least harm H</th><th class="n">Everyone out</th></tr>
+    <tr><td>Daycare center, 7 rooms</td><td>kitchen fire, 2 firefighters</td><td class="n">23.5</td><td class="n">10.1 min</td></tr>
+    <tr><td>School wing, 9 rooms</td><td>cafeteria fire, 3 firefighters</td><td class="n">46.1</td><td class="n">9.9 min</td></tr>
+    <tr><td>Office and labs, 2 floors</td><td>gas leak in the chemistry lab, 2 firefighters</td><td class="n">6.6</td><td class="n">11.6 min</td></tr>
+    <tr><td>Warehouse</td><td>fire in warehouse A, 5 m smoke, 2 firefighters</td><td class="n">9.4</td><td class="n">19.6 min</td></tr>
+    <tr><td>10-story office tower, 59 rooms</td><td>break room fire on floor 6, 4 firefighters</td><td class="n">278.0</td><td class="n">56.8 min</td></tr>
+  </table>
+  <p class="small">In the tower, carrying people down from high floors is slow (about 100 m at 0.2 m/s from floor
+  10), so v<sub>carry</sub> matters a lot in tall buildings. With 2 firefighters the tower takes 105 minutes.</p>
 
   <h3>2i. Assumptions and weaknesses</h3>
   <div class="two">
@@ -617,12 +665,16 @@ streamlit run visualizer.py</pre></div>
     <li>The sweep starts 180 s after the alarm; people leave independently of each other.</li>
     <li>Firefighters enter at exits unless told otherwise; elevators are never used.</li>
     <li>The 10% rule for team size.</li>
+    <li>Carry-out: only people who can't leave are carried, q = 1 / 2 / 3 per trip, round trips back to the same
+    door, and a room counts as reached when its search ends.</li>
   </ol>
   </div>
   <div>
   <h4>Weaknesses (for Section 11)</h4>
   <ul class="small">
-    <li>Nobody is ever found or carried out, so a full room takes as long as an empty one.</li>
+    <li>Searching takes as long in a full room as in an empty one.</li>
+    <li>Carry-out uses expected trips (a fraction of a trip can happen), always walks back to the same door, and
+    ignores slower carrying on stairs. Each room has one type, so daycare staff and school teachers aren't counted.</li>
     <li>Smoke and danger don't change during the sweep; the fire doesn't spread.</li>
     <li>Urgency uses expected values: a 50% chance of one person counts as half a person.</li>
     <li>H keeps growing in a straight line even after a room has become unsurvivable.</li>
@@ -644,7 +696,8 @@ streamlit run visualizer.py</pre></div>
   <table>
     <tr><th style="width:32%">File</th><th>What it is</th></tr>
     <tr><td><code>visualizer.py</code></td><td>The web page. It only displays; all math is in <code>basic_model.py</code>.</td></tr>
-    <tr><td><code>basic_model.py</code></td><td>The model: steps 1–5, both planners, team size, smoke, sensitivity, the 15 tests.</td></tr>
+    <tr><td><code>basic_model.py</code></td><td>The model: steps 1–6, both planners, team size, smoke, sensitivity, the 17 tests.</td></tr>
+    <tr><td><code>examples.py</code></td><td>The five “realistic scenario” buildings (made-up layouts, typical sizes).</td></tr>
     <tr><td><code>docs/basic_model.md</code></td><td>The math write-up (the same content as Part 2, in more detail).</td></tr>
     <tr><td><code>data/template_building.xlsx</code></td><td>Building template (Figure 1) with instructions.</td></tr>
     <tr><td><code>data/test_building_two_floor.xlsx</code></td><td>The made-up two-floor test building.</td></tr>
