@@ -41,9 +41,15 @@ The page opens at http://localhost:8501. Stop it with Ctrl+C in the terminal.
 
 **Built-in examples:** the sidebar also offers five "Realistic scenario" buildings from `examples.py` (daycare, school wing, office and labs, warehouse, 10-story office tower). They are made-up layouts with typical sizes, not buildings 2 and 3. For buildings over 20 rooms the Team size, Smoke and Sensitivity tabs wait for a switch, because they re-plan many times.
 
+**Blocked hallway:** pick a hallway piece in the sidebar (or tick `blocked` in the edges tab) to re-plan the sweep without it. The Blocked hallway tab compares the revised plan with the original, says whether the disruption is meaningful (the original plan used the piece and the new plan is at least 10% worse in T or H), and can scan every piece to find the most critical one. A sidebar switch lets firefighters walk around the outside between exits.
+
 **New building:** download the template from the sidebar. It is Figure 1, with a "how to fill in" tab. Fill in the three tabs (nodes, edges, rooms), upload it, and check the Building check tab.
 
 Plans sweeps for Figure 1 and any uploaded building (several floors, room types and occupants), minimizing harm (urgent rooms first), then time. Also finds the best number of firefighters. You should see `All basic-model tests passed.`, then tables, then `Saved tables and charts to output_basic/`. The math is in `docs/basic_model.md`.
+
+## Desktop version of the full model (optional)
+
+`rust_app/` is a Rust desktop app that ports the older full model (`sweep_model.py`), not the basic model. See `rust_app/README.md`. It needs Rust installed and is not required for anything else.
 
 ## Use it in Colab instead
 

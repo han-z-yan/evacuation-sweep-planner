@@ -1,6 +1,6 @@
 # The sweep model (Requirements 2 and 3)
 
-Written Dec 4, 2026; carrying people out added Dec 7. Code: `basic_model.py`. Visualizer: `visualizer.py`. All numbers use placeholder parameters until Person 1 freezes the sheet.
+Written Dec 4, 2026; carrying people out added Dec 7; blocked hallways added Dec 8. Code: `basic_model.py`. Visualizer: `visualizer.py`. All numbers use placeholder parameters until Person 1 freezes the sheet.
 
 ## Scope
 
@@ -11,6 +11,8 @@ The model answers two things:
 The model decides **who checks which rooms, in what order, from which entrance**. Its goal is to **minimize harm**: reach the rooms where people are most at risk first. Ties are broken by the shortest sweep time.
 
 Carrying out people who cannot leave on their own is in the model as an **expected** time (added Dec 7; it can be switched off with `carry=False`).
+
+A **blocked hallway** found just before the sweep (Requirement 4's twist) is handled by taking that piece out of the network and re-planning (added Dec 8; see "Blocked hallways" below).
 
 Not in the model yet: a second check of each room (redundancy), smoke or fire that changes during the sweep, communication failure, and sensors. The full model (`docs/model.md`, `sweep_model.py`) already works some of these out. They are candidates for Requirement 4.
 
@@ -47,6 +49,7 @@ Not in the model yet: a second check of each room (redundancy), smoke or fire th
     - The model adds the **expected** carry-out time: expected trips × one round trip. Expected trips can be a fraction (0.04 of a trip).
     - Carrying speed is the same on stairs and in smoke (it is already slow).
     - The carry-out comes **after** the room's search. The room's own harm stops when its search ends (the people have been found), so the carry-out delays only the rooms after it.
+13. **Blocked hallways** (added Dec 8). A blocked piece is known before the sweep starts and stays blocked; it cannot be used at all. Nearness to the hazard still counts it (debris does not stop smoke). By default firefighters cannot walk around the outside; when allowed, the outside path follows the building's rectangle 1 m from the walls at the clear-air speed.
 
 ## Symbols
 
@@ -246,7 +249,7 @@ A building is three tables, usually three tabs of one workbook. `data/template_b
 | Tab | Columns | Notes |
 |---|---|---|
 | nodes | node_id, kind, floor, x_m, y_m | kind is exit, door, junction or stair. A stairwell has the same x, y on each floor. |
-| edges | from_node, to_node, length_m, kind | A blank length is the straight-line distance. Stairs (pieces joining two floors) need their walking length. |
+| edges | from_node, to_node, length_m, kind, blocked | A blank length is the straight-line distance. Stairs (pieces joining two floors) need their walking length. blocked is optional: yes means the piece can't be used. |
 | rooms | room_id, name, floor, x_m, y_m, width_m, depth_m, door_node, use, headcount, minutes_unsurvivable | The room is a rectangle; area = width × depth. minutes_unsurvivable is optional, to override D for one room. |
 
 The building check reports, in plain words:
@@ -259,6 +262,70 @@ The building check reports, in plain words:
 - negative headcounts
 - points joined to nothing
 - a building with no people at all
+- (a warning) a room cut off from every exit by a piece marked blocked
+
+## Blocked hallways (added Dec 8)
+
+**The question.** Just before the sweep starts, responders find a hallway piece blocked (debris, fire, a locked door). Which piece would hurt the plan, why, and how do the plan and the time change?
+
+**How the model changes.** Almost nothing new:
+1. The blocked piece is **removed from the network**. Every walking time is the shortest path (Dijkstra), so all of them are worked out again without it. A walk that used the piece now takes the next-best way around, or becomes impossible.
+2. Carry-outs go to the nearest exit that can **still be reached**, so they can get much longer.
+3. The planner makes a **new plan from scratch** with the new times. The responders know before they go in, so this is a full re-plan, not a change halfway through.
+4. Nearness to the hazard (for D) still uses the whole building, blocked piece included: debris does not stop smoke and heat.
+
+Two new situations can happen:
+- **A room is cut off:** no entrance can reach its door, or its door can reach no exit. It can't be swept from inside, so it is reported and left out of the plan, H and T.
+- **No workable plan:** the building is cut into parts, each with its own exit, and there are fewer firefighters than parts (for example one firefighter). From inside, nobody can reach every part. The model reports this instead of a number.
+
+**Walking around the outside (an option, off by default).** A firefighter may leave by one exit, walk around the outside of the building, and come in at another exit. The path goes around the building's bounding rectangle, 1 m from the walls, the shorter way round, at the clear-air speed u = v × g (no smoke outside). In Figure 1 it is 1 + 7 + 20 + 7 + 1 = 36 m (40 s), compared with 18 m (20 s) through the hallway, so it changes nothing unless the hallway is blocked. Whether to allow it is a modeling choice for the group (choice 13).
+
+**What counts as a meaningful disruption.** Two tests:
+1. **The original plan uses the piece:** a firefighter walks through it, or an expected carry-out trip does.
+2. **The best new plan is at least 10% worse** in T or in H. This is the same 10% line as the team-size rule.
+
+| Verdict | When |
+|---|---|
+| No effect | Fails test 1 |
+| Minor | Passes test 1, fails test 2 |
+| Meaningful | Passes both |
+| Severe | A room is cut off, or there is no workable plan |
+
+**Why "no effect" is exactly right (a short proof).** Removing a piece can only make walking times longer or the same, never shorter, so no plan gets better: the new best is at least the old best. If the original plan never uses the piece, all its walking times are unchanged, so it is still possible at the same cost: the new best is at most the old best. So the new best equals the old best. This is why the scan below skips pieces the plan does not use (test 20 checks it by re-planning anyway).
+
+**Our choice for Figure 1: J2–J3**, the middle stretch of the hallway between the middle doors (R2, R5) and the east doors (R3, R6). Two firefighters, clear air, no hazard, carry-out on.
+
+| Plan | Routes | H | T |
+|---|---|---|---|
+| Original | FF1 from EW: R1, R4, R2. FF2 from EE: R3, R6, R5 | 0.527 | 152.3 s |
+| Original kept as is | Impossible: FF2 can't reach R5 | | |
+| Revised | FF1 from EW: R1, R4, R2, R5. FF2 from EE: R3, R6 | 0.569 (+8%) | 197.0 s (+29%) |
+
+- Why it disrupts: the blockage cuts the hallway in two. R2 and R5 can only be reached from the west, R3 and R6 only from the east. FF2's route to R5 is gone, so R5 moves to FF1, who now has four rooms against FF2's two.
+- By hand (test 18): FF1's search finish times are e + c, e + 2c + d + r_end, e + 3c + d + s + 2r_end and e + 4c + 2d + s + 2r_end + r_mid. FF2's are e + c and e + 2c + d + r_end. H = w × (sum of the six) / 60 = 0.569. T = FF1's last finish + r_mid + 10/u = 197.0 s.
+- Only R5 changes firefighter. It is cleared 44.7 s later than before.
+
+**The contrast.** Block the piece next to an exit (EW–J1 or J3–EE) instead. The original plan uses it, but both firefighters simply enter at the other exit, and the plan is only 6% slower (161.8 s) and 3% more harmful (0.543). That is **minor**. What matters is not whether a piece is in the way, but whether blocking it splits the work unevenly.
+
+| Figure 1 piece blocked | H | T | Verdict |
+|---|---|---|---|
+| J1–J2 or J2–J3 (middle) | 0.569 (+8%) | 197.0 s (+29%) | meaningful |
+| EW–J1 or J3–EE (by an exit) | 0.543 (+3%) | 161.8 s (+6%) | minor |
+
+With **one firefighter**, blocking J2–J3 leaves no workable plan from inside. With the outside path allowed, the plan works again: H = 1.020 (+11%) and T = 336.8 s (+18%), against 0.921 and 284.6 s with nothing blocked.
+
+**Scan of the example scenarios** (each hallway piece blocked on its own, the scenario's suggested hazard and team, outside path off):
+
+| Scenario | Most disruptive piece | Effect | Verdicts |
+|---|---|---|---|
+| Daycare | Between the kitchen door and the infant room door, next to the west exit | H +122%, T +140% | 7 meaningful, 1 minor |
+| School wing | Between Classroom 4's door and the nurse's office door, next to the east exit | H +54%, T +59% | 7 meaningful |
+| Office and labs | Floor 1 hallway between the doors of offices O11 and O12 | H +4%, T +11% | 1 meaningful, 13 minor |
+| Warehouse | Between Warehouse B's door and the break room's door | H +27%, T +41% | 3 meaningful, 4 minor |
+
+The daycare result is the strongest one for the report: the infant room sits next to the west exit, so its eight infants are carried out that way. Block the hallway between the infant room and that exit and every carry-out trip goes the long way, at the slow carrying speed, to the east exit.
+
+**In the code:** `plan_sweep(..., blocked=[("J2", "J3")], outside=False)`, `compare_blockage()` (original against revised, the verdict, a room-by-room table), `blockage_scan()` (every piece in turn), `pieces_used()`, `outside_paths()`. In the app: the **Blocked hallway** choice in the sidebar, the **Allow walking around the outside** switch, and the **Blocked hallway** tab.
 
 ## Built-in example scenarios (`examples.py`, added Dec 7)
 
@@ -286,7 +353,8 @@ The random restarts are almost all of the time and improve H by under 1% here. S
 ## The visualizer
 
 `visualizer.py` only displays results from this model:
-- **Plan:** the floors side by side, with the animated sweep. A sidebar switch turns carry-out on or off; the timeline shows carry-outs as pale bars and the plan cards show each room's carry-out time.
+- **Plan:** the floors side by side, with the animated sweep. A sidebar switch turns carry-out on or off; the timeline shows carry-outs as pale bars and the plan cards show each room's carry-out time. Blocked pieces are drawn red with a cross; cut-off rooms are grey.
+- **Blocked hallway:** the verdict, original and revised plans side by side, a room-by-room table, and a scan of every hallway piece.
 - **How many firefighters:** the 10% rule and its chart.
 - **Smoke comparison and What-if:** effects on H and T.
 - **Building check:** editable tables with the drawing.
@@ -315,8 +383,16 @@ Tests 1 to 13 run with `carry=False`, to match the hand solutions without carry-
 15. The 10% rule picks 2 on a made-up table.
 16. Carry-out times: 1.589 s (Figure 1 end office), 2.444 s (middle office), 79.44 s (6 infants, 2 trips), 39.72 s for a pair (1 trip), 0 with carry-out off.
 17. Figure 1 with carry-out: split by end, H = 0.527 and T = 152.3 s, as by hand.
+18. Figure 1 with J2–J3 blocked: the revised plan, H = 0.569 and T = 197.0 s, as by hand; verdict meaningful; only R5 changes firefighter; the original plan is impossible.
+19. Blocking EW–J1 (by an exit) is minor.
+20. A piece the plan never uses changes nothing (Figure 1, three firefighters, J2–J3), checked by re-planning in full.
+21. One firefighter with J2–J3 blocked has no workable plan; the outside path is 36 m and makes the plan work.
+22. Blocking a door piece cuts the room off (left out of the plan; the building check warns); the blocked column survives saving and loading a workbook.
+23. The fast method matches trying every plan with each Figure 1 piece blocked, both goals; the lower bounds still hold.
 
 On Dec 7 the fast method was also checked against trying every plan on 80 random Figure 1 cases with carry-out (random room types including daycare rooms, headcounts 0–12, hazards, smoke, 2 or 3 firefighters, both goals): it matched all 80.
+
+On Dec 8 the same check with blockages (random room types and headcounts, one or two blocked pieces, 1 or 2 firefighters, hazards, outside path on or off, both goals): it matched all 80.
 
 ## Choices to confirm (these belong to the group)
 
@@ -335,6 +411,7 @@ On Dec 7 the fast method was also checked against trying every plan on 80 random
 10. Firefighters start at exits unless told otherwise.
 11. The 10% rule for the number of firefighters.
 12. Carry-out (decided by Han on Dec 7): only people who cannot leave on their own are carried; q = 1 / 2 / 3 per trip for adults / preschoolers / infants; the harm clock stops when the search ends; trips are round trips back to the same door. Still to source: v_carry and q.
+13. Blocked hallways (Dec 8): "meaningful" means the original plan uses the piece and the best new plan is at least 10% worse in T or H; walking around the outside is off by default and, when on, follows the building's rectangle 1 m out at clear-air speed; nearness to the hazard ignores the blockage.
 
 ## Weaknesses to mention in the report
 
@@ -344,4 +421,6 @@ On Dec 7 the fast method was also checked against trying every plan on 80 random
 - Urgency uses expected values. A room with a 50% chance of one person counts the same as half a person.
 - H grows in a straight line with time, even after a room has become unsurvivable.
 - The fast method has no guarantee for big buildings; the lower bounds are loose.
+- A blockage is known before the sweep and stays the same. A blockage found halfway through (re-planning from where everyone is) is not modeled. A blocked piece is all or nothing: a hallway that is only narrowed or slowed is not modeled.
+- The outside path is a rough guess (a rectangle 1 m from the walls); real buildings have fences, parked engines and doors on other sides.
 - Every parameter is a placeholder until Person 1 freezes the sheet. Search speed and strip width drive the results most.

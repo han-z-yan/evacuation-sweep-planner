@@ -27,8 +27,9 @@ st.set_page_config(page_title="Sweep planner", page_icon=":material/local_fire_d
 # Look and feel
 # ----------------------------------------------------------------------------
 FF_COLORS = ["#257de0", "#f47230", "#2a9d8f", "#8e5cd9", "#c99700", "#5c6b7a"]
-STATUS_COLORS = {"unchecked": "#f1f3f5", "searching": "#ffe08a", "cleared": "#c8ecd2"}
-STATUS_LABELS = {"unchecked": "Not checked yet", "searching": "Being searched", "cleared": "Cleared and marked"}
+STATUS_COLORS = {"unchecked": "#f1f3f5", "searching": "#ffe08a", "cleared": "#c8ecd2", "cut_off": "#c9ced4"}
+STATUS_LABELS = {"unchecked": "Not checked yet", "searching": "Being searched", "cleared": "Cleared and marked",
+                 "cut_off": "Cut off (can't be reached)"}
 HAZARD = "#d64545"
 INK, MUTED, LINE = "#1f2933", "#6b7785", "#d5dbe1"
 EXHAUSTIVE_HARD_LIMIT = 3_000_000
@@ -63,6 +64,8 @@ h1, h2, h3 {{letter-spacing: -0.01em;}}
 
 
 def mmss(seconds):
+    if seconds is None or seconds != seconds or seconds == float("inf"):   # missing, or no workable plan
+        return "—"
     seconds = max(0, round(seconds))
     return f"{seconds // 60}:{seconds % 60:02d}"
 
@@ -117,6 +120,18 @@ def run_units(building, P, visibility, max_units, opts):
 def run_smoke(building, P, firefighters, opts):
     return (bm.compare_strategies(building, P, firefighters=firefighters, **dict(opts)),
             bm.smoke_curve(building, P, firefighters=firefighters, **dict(opts)))
+
+
+@st.cache_data(show_spinner=False)
+def run_compare(building, P, visibility, together, firefighters, opts):
+    return bm.compare_blockage(building, P, visibility_m=visibility, together=together, firefighters=firefighters,
+                               **dict(opts))
+
+
+@st.cache_data(show_spinner=False)
+def run_scan(building, P, visibility, together, firefighters, opts):
+    return bm.blockage_scan(building, P, visibility_m=visibility, together=together, firefighters=firefighters,
+                            **dict(opts))
 
 
 @st.cache_data(show_spinner=False)
@@ -223,6 +238,40 @@ def floor_plan(building, result=None, hazard=None, show_ids=False, speed_ms=60, 
     if sx:
         traces.append(go.Scatter(x=sx, y=sy, mode="lines", line=dict(color="#9aa5b1", width=1.5, dash="dot"),
                                  hoverinfo="skip", showlegend=False))
+
+    # Paths around the outside (when allowed): dotted, along the building's outline
+    if S is not None:
+        ox, oy = [], []
+        for a, c, ed in S.G.edges(data=True):
+            if ed["kind"] == "outside":
+                fl = S.G.nodes[a]["floor"]
+                for x, y in ed.get("via", [S.G.nodes[a]["xy"], S.G.nodes[c]["xy"]]):
+                    px, py = at(x, y, fl)
+                    ox.append(px)
+                    oy.append(py)
+                ox.append(None)
+                oy.append(None)
+        if ox:
+            traces.append(go.Scatter(x=ox, y=oy, mode="lines", line=dict(color="#2a9d8f", width=1.5, dash="dot"),
+                                     hoverinfo="skip", showlegend=False))
+
+    # Blocked pieces: red, with a cross in the middle
+    shut = result["blocked"] if result else bm.blocked_pieces(building)
+    if shut:
+        bx, by, mx, my, tips = [], [], [], [], []
+        for a, c in shut:
+            if a in xy and c in xy:
+                (xa, ya, _), (xc, yc, _) = xy[a], xy[c]
+                bx += [xa, xc, None]
+                by += [ya, yc, None]
+                mx.append((xa + xc) / 2)
+                my.append((ya + yc) / 2)
+                tips.append(f"Blocked: {bm.piece_label(a, c)}")
+        traces.append(go.Scatter(x=bx, y=by, mode="lines", line=dict(color=HAZARD, width=7), hoverinfo="skip",
+                                 showlegend=False))
+        traces.append(go.Scatter(x=mx, y=my, mode="markers", marker=dict(symbol="x", size=15, color=HAZARD,
+                                 line=dict(color="white", width=1.5)), hoverinfo="text", hovertext=tips,
+                                 showlegend=False))
 
     # Routes (faint)
     moves = bm.movements(result) if result else {}
@@ -388,7 +437,8 @@ def status_legend():
     items = "".join(f"<span class='sw' style='background:{c}'></span>{STATUS_LABELS[s]}"
                     for s, c in STATUS_COLORS.items())
     return (f"<div class='legend'>Rooms:{items}<span class='sw' style='background:white;border:2px solid {HAZARD}'>"
-            f"</span>Hazard · numbered badges = stop order</div>")
+            f"</span>Hazard · <span style='color:{HAZARD}'><b>✕</b></span> blocked hallway · "
+            f"numbered badges = stop order</div>")
 
 
 def plan_cards(result, hazard):
@@ -454,7 +504,8 @@ def timeline_chart(result):
 def line_chart(x, series, title, xlabel, ylabel, height=300, mark_x=None, highlight=None):
     fig = go.Figure()
     for k, (label, y) in enumerate(series):
-        fig.add_trace(go.Scatter(x=list(x), y=list(y), mode="lines+markers" if len(x) < 12 else "lines", name=label,
+        y = [None if v == float("inf") else v for v in y]   # no workable plan: a gap in the line
+        fig.add_trace(go.Scatter(x=list(x), y=y, mode="lines+markers" if len(x) < 12 else "lines", name=label,
                                  line=dict(color=FF_COLORS[k], width=2.5), marker=dict(size=8)))
     if highlight is not None:
         fig.add_trace(go.Scatter(x=[highlight[0]], y=[highlight[1]], mode="markers", name="recommended",
@@ -552,6 +603,11 @@ with st.sidebar:
     st.caption(":material/air: Clear air" if visibility >= bm.P["vis_smoke"] else
                ":material/foggy: Smoke: walking is slower" if visibility >= bm.P["w_office"] / 2 else
                ":material/foggy: Dense smoke: walking and searching are slower")
+    blocked_box = st.container()
+    outside = st.toggle("Allow walking around the outside", value=False,
+                        help="Lets a firefighter leave by one exit and walk around the outside of the building to "
+                             "another exit (1 m from the walls, the shorter way round, clear-air speed). Matters "
+                             "when a blocked hallway cuts the building in two.")
     carry = st.toggle("Carry out people who can't leave", value=True,
                       help="After searching a room, the firefighter carries out the people who can't leave on "
                            "their own (infants, some preschoolers, a few adults) and walks back. The model adds the "
@@ -573,9 +629,10 @@ with st.sidebar:
 # Page header and tabs
 # ----------------------------------------------------------------------------
 header = st.container()
-tab_plan, tab_units, tab_smoke, tab_whatif, tab_building, tab_params, tab_export = st.tabs([
-    ":material/map: Plan", ":material/groups: Team size", ":material/foggy: Smoke", ":material/tune: Sensitivity",
-    ":material/apartment: Building", ":material/settings: Parameters", ":material/download: Export"])
+tab_plan, tab_block, tab_units, tab_smoke, tab_whatif, tab_building, tab_params, tab_export = st.tabs([
+    ":material/map: Plan", ":material/block: Blocked hallway", ":material/groups: Team size",
+    ":material/foggy: Smoke", ":material/tune: Sensitivity", ":material/apartment: Building",
+    ":material/settings: Parameters", ":material/download: Export"])
 
 # Parameters tab first, because every other tab uses its values
 with tab_params:
@@ -625,7 +682,9 @@ with tab_building:
         with t_edges:
             edges_ed = st.data_editor(edges_view, key=f"edges-{source_key}", num_rows="dynamic", hide_index=True,
                                       width="stretch", column_config={
-                                          "kind": st.column_config.SelectboxColumn("kind", options=sorted(bm.EDGE_KINDS))})
+                                          "kind": st.column_config.SelectboxColumn("kind", options=sorted(bm.EDGE_KINDS)),
+                                          "blocked": st.column_config.CheckboxColumn(
+                                              "blocked", help="Tick if this piece can't be used.")})
         raw = {"nodes": nodes_ed, "edges": edges_ed, "rooms": rooms_ed}
         errors, warnings = bm.check_building(raw)
         if not errors:
@@ -656,6 +715,20 @@ hazard_label = hazard_box.selectbox("Hazard (fire or gas) in", hazard_choices, k
                                          "of it next (D_near); the rest last (D_far).")
 hazard = None if hazard_label == "None" else hazard_label
 exits = list(building["nodes"].node_id[building["nodes"].kind == "exit"])
+edges_now = building["edges"]
+doors_now = dict(zip(building["rooms"].door_node, building["rooms"].room_id))
+piece_names = {}
+for a, c, k, l in zip(edges_now.from_node, edges_now.to_node, edges_now.kind, edges_now.length_m):
+    if k == "outside":
+        continue
+    note = f"door of {doors_now.get(a, doors_now.get(c))}" if a in doors_now or c in doors_now else f"{l:.1f} m {k}"
+    piece_names[(a, c)] = f"{bm.piece_label(a, c)} ({note})"
+blocked = blocked_box.multiselect(
+    "Blocked hallway", list(piece_names), format_func=piece_names.get, key=f"blocked-{source_key}",
+    placeholder="Nothing blocked",
+    help="Hallway pieces found blocked just before the sweep. They are taken out of the network and the sweep is "
+         "re-planned. The Blocked hallway tab compares with the original plan. (Pieces ticked 'blocked' in the "
+         "Building tab count too.)")
 starts = starts_box.multiselect("Where firefighters may enter", list(building["nodes"].node_id), default=exits,
                                 key=f"starts-{source_key}", help="The planner picks the best of these. Default: exits.")
 if not starts:
@@ -666,13 +739,15 @@ if not starts:
 # slow analysis tabs wait for a switch. Small buildings keep 8 restarts and run everything.
 big = len(room_ids) > BIG_BUILDING_ROOMS
 opts = (("goal", goal), ("method", method), ("starts", tuple(starts)), ("seconds_since_alarm", float(seconds)),
-        ("hazard_room", hazard), ("carry", carry), ("restarts", 0 if big else 8))
+        ("hazard_room", hazard), ("carry", carry), ("restarts", 0 if big else 8),
+        ("blocked", tuple(sorted(blocked))), ("outside", outside))
 n_plans = bm.count_plans(len(room_ids), 1 if together else firefighters, len(starts))
 if method == "exhaustive" and n_plans > EXHAUSTIVE_HARD_LIMIT:
     st.error(f"Trying every plan would mean {n_plans:,} plans, which takes too long. Choose Automatic or Fast method.")
     st.stop()
 with st.spinner("Planning the sweep…"):
     result = run_plan(building, P, visibility, together, firefighters, opts)
+blocked_all = [bm.piece_label(a, c) for a, c in result["blocked"]]
 
 with header:
     smoke_word = "clear air" if visibility >= P["vis_smoke"] else f"smoke, {visibility:g} m visibility"
@@ -684,8 +759,22 @@ with header:
              f"<span class='chip hazard'>hazard in {hazard}</span>" if hazard else "<span class='chip'>no hazard located</span>",
              f"<span class='chip'>{len(room_ids)} rooms, {building['nodes'].floor.nunique()} floor(s)</span>",
              "<span class='chip'>carry-out included</span>" if carry else "<span class='chip'>no carry-out</span>"]
+    if blocked_all:
+        chips.append(f"<span class='chip hazard'>blocked: {', '.join(blocked_all)}</span>")
+    if outside:
+        chips.append("<span class='chip'>may walk around outside</span>")
     st.markdown("## Evacuation sweep planner")
     st.markdown(f"<div class='chips'>{''.join(chips)}</div>", unsafe_allow_html=True)
+    if not result["feasible"]:
+        st.error(f"**No plan can reach every room.** With {', '.join(blocked_all)} blocked, the building is cut into "
+                 f"parts, and {'one team' if together or firefighters == 1 else f'{firefighters} firefighters'} "
+                 "can't cover them all from inside. Turn on **Allow walking around the outside** in the sidebar, "
+                 "add firefighters, split up, or unblock a piece.", icon=":material/block:")
+        st.stop()
+    if result["cut_off"]:
+        st.warning(f"**Cut off:** {', '.join(result['cut_off'])} can't be reached from any entrance with "
+                   f"{', '.join(blocked_all)} blocked. It is left out of the plan, H and T (shown grey).",
+                   icon=":material/block:")
 
 # ----------------------------------------------------------------------------
 # Plan tab
@@ -769,6 +858,105 @@ with tab_plan:
                                     "carry_s": st.column_config.NumberColumn("Carry-out (s)", format="%.1f"),
                                     "arrive_s": st.column_config.NumberColumn("Arrives (s)", format="%.1f"),
                                     "done_s": st.column_config.NumberColumn("Done (s)", format="%.1f")})
+
+# ----------------------------------------------------------------------------
+# Blocked hallway tab
+# ----------------------------------------------------------------------------
+VERDICT_LOOK = {"severe": (st.error, ":material/dangerous:", "Severe disruption"),
+                "meaningful": (st.warning, ":material/warning:", "Meaningful disruption"),
+                "minor": (st.info, ":material/info:", "Minor disruption"),
+                "no effect": (st.success, ":material/check_circle:", "No effect")}
+
+
+def scan_chart(scan):
+    top = scan[scan.plan_uses_it].head(15).iloc[::-1]
+    fig = go.Figure()
+    for col, color, label in (("T_change_pct", FF_COLORS[1], "Time T"), ("H_change_pct", FF_COLORS[0], "Harm H")):
+        fig.add_trace(go.Bar(y=top.piece, x=top[col].clip(upper=1000), orientation="h", name=label,
+                             marker_color=color, customdata=top.verdict,
+                             hovertemplate="<b>%{y}</b>: %{x:+.1f}% (%{customdata})<extra></extra>"))
+    base_layout(fig, 120 + 30 * len(top), "How much worse the best plan gets when one piece is blocked")
+    fig.add_vline(x=10, line=dict(color=MUTED, dash="dot", width=1))
+    fig.update_layout(barmode="group", legend=dict(orientation="h", y=-0.15, x=0),
+                      xaxis_title="change from the original plan (%) · dotted line = 10% rule")
+    return fig
+
+
+with tab_block:
+    compare = scan = None
+    with st.expander("What counts as a meaningful disruption?", icon=":material/help:"):
+        st.markdown(
+            "A blocked piece is taken out of the network and the sweep is re-planned from scratch. Two tests:\n\n"
+            "1. **The original plan uses the piece**: a firefighter walks through it (or an expected carry-out "
+            "trip does). If not, nothing changes: the original plan still works at the same cost, and a "
+            "blockage can never make any plan faster, so it is still the best.\n"
+            "2. **The best new plan is at least 10% worse** in time T or harm H (the group's 10% rule).\n\n"
+            "**No effect**: fails test 1. **Minor**: passes 1, fails 2. **Meaningful**: passes both. "
+            "**Severe**: a room is cut off from every entrance, or no plan can reach every room.")
+    if not blocked_all:
+        st.info("Nothing is blocked. Choose a **Blocked hallway** piece in the sidebar to compare the re-planned sweep "
+                "with the original, or scan every piece below to see which blockage would hurt most.",
+                icon=":material/block:")
+    else:
+        with st.spinner("Planning the original sweep and comparing…"):
+            compare = run_compare(building, P, visibility, together, firefighters, opts)
+        say, icon, title = VERDICT_LOOK[compare["verdict"]]
+        say(f"**{title}.** {compare['reason']}", icon=icon)
+        base_res, new_res = compare["base"], compare["new"]
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Original plan", f"T {mmss(base_res['T'])}", f"H {base_res['H']:.3f} · nothing blocked",
+                  delta_color="off", delta_arrow="off", border=True)
+        kept = ("impossible: a route is cut" if compare["kept_T"] == float("inf") else
+                f"T {mmss(compare['kept_T'])} · H {compare['kept_H']:.3f}")
+        m2.metric("Original plan, kept as is", "Impossible" if compare["kept_T"] == float("inf")
+                  else f"T {mmss(compare['kept_T'])}", kept if compare["kept_T"] < float("inf") else
+                  "a firefighter can't get through", delta_color="off", delta_arrow="off", border=True,
+                  help="The old routes, walking around the blockage where there is another way.")
+        m3.metric("Revised plan", f"T {mmss(new_res['T'])}",
+                  f"T {compare['T_change_pct']:+.0f}% · H {new_res['H']:.3f} ({compare['H_change_pct']:+.0f}%)",
+                  delta_color="off", delta_arrow="off", border=True)
+        c1, c2 = st.columns(2, gap="medium")
+        with c1:
+            st.markdown("##### Original plan (nothing blocked)")
+            st.plotly_chart(floor_plan(compare["clean"], base_res, hazard=hazard, speed_ms=speed_ms, width_px=520),
+                            width="stretch", config=PLOT_CONFIG, key="fp-original")
+        with c2:
+            st.markdown(f"##### Revised plan ({', '.join(blocked_all)} blocked)")
+            st.plotly_chart(floor_plan(compare["clean"], new_res, hazard=hazard, speed_ms=speed_ms, width_px=520),
+                            width="stretch", config=PLOT_CONFIG, key="fp-revised")
+        st.markdown("##### Plans side by side")
+        st.dataframe(compare["summary"], hide_index=True, width="stretch", column_config={
+            "plan": "Plan", "H": st.column_config.NumberColumn("Harm H", format="%.3f"),
+            "T_s": st.column_config.NumberColumn("T (s)", format="%.1f"),
+            "H_change_pct": st.column_config.NumberColumn("H change (%)", format="%+.1f"),
+            "T_change_pct": st.column_config.NumberColumn("T change (%)", format="%+.1f"),
+            "routes": st.column_config.TextColumn("Routes", width="large")})
+        st.markdown("##### Room by room")
+        st.dataframe(compare["rooms"], hide_index=True, width="stretch", column_config={
+            "room": "Room", "before_by": "Before: who", "before_stop": "Before: stop",
+            "before_done_s": st.column_config.NumberColumn("Before: cleared (s)", format="%.1f"),
+            "after_by": "After: who", "after_stop": "After: stop",
+            "after_done_s": st.column_config.NumberColumn("After: cleared (s)", format="%.1f"),
+            "done_change_s": st.column_config.NumberColumn("Cleared later by (s)", format="%+.1f"),
+            "changed_hands": st.column_config.CheckboxColumn("Changed firefighter")})
+
+    st.markdown("##### Which blockage would hurt most?")
+    if gate("blockage scan", "blocking each hallway piece in turn"):
+        with st.spinner("Blocking each hallway piece in turn and re-planning…"):
+            scan, _ = run_scan(building, P, visibility, together, firefighters, opts)
+        st.caption("Each hallway and stair piece blocked on its own (door pieces left out: blocking one just shuts "
+                   "that room). Pieces the original plan never uses can't change anything, so they are not "
+                   "re-planned.")
+        if scan.plan_uses_it.any():
+            st.plotly_chart(scan_chart(scan), width="stretch", config=PLOT_CONFIG)
+        st.dataframe(scan.drop(columns=["from_node", "to_node"]), hide_index=True, width="stretch", column_config={
+            "piece": "Piece", "kind": "Kind", "length_m": st.column_config.NumberColumn("Length (m)", format="%.1f"),
+            "plan_uses_it": st.column_config.CheckboxColumn("Original plan uses it"),
+            "H": st.column_config.NumberColumn("H", format="%.3f"),
+            "T_s": st.column_config.NumberColumn("T (s)", format="%.1f"),
+            "H_change_pct": st.column_config.NumberColumn("H change (%)", format="%+.1f"),
+            "T_change_pct": st.column_config.NumberColumn("T change (%)", format="%+.1f"),
+            "rooms_cut_off": "Rooms cut off", "verdict": "Verdict"})
 
 # ----------------------------------------------------------------------------
 # Team size tab
@@ -880,6 +1068,13 @@ with tab_export:
     if curve is not None:
         groups["Tables (CSV)"]["smoke.csv"] = strategies.to_csv(index=False).encode()
         groups["Charts for the report (PNG)"]["smoke.png"] = fig_bytes(bm.plot_smoke(curve))
+    if compare is not None:
+        groups["Tables (CSV)"]["blockage_comparison.csv"] = compare["summary"].to_csv(index=False).encode()
+        groups["Tables (CSV)"]["blockage_rooms.csv"] = compare["rooms"].to_csv(index=False).encode()
+        groups["Charts for the report (PNG)"]["route_map_original.png"] = fig_bytes(
+            bm.plot_route_map(compare["base"], "Original plan (nothing blocked)"))
+    if scan is not None:
+        groups["Tables (CSV)"]["blockage_scan.csv"] = scan.to_csv(index=False).encode()
     if wi is not None:
         groups["Tables (CSV)"]["sensitivity.csv"] = wi.to_csv(index=False).encode()
         groups["Charts for the report (PNG)"]["sensitivity_H.png"] = fig_bytes(bm.plot_what_if(wi, "H_change_pct"))
@@ -893,6 +1088,11 @@ with tab_export:
         f"- Goal: {'least harm, then fastest' if goal == 'harm' else 'fastest, then least harm'}\n"
         f"- Visibility: {visibility:g} m; hazard: {hazard_label}; sweep starts {seconds} s after the alarm\n"
         f"- Carry-out of people who can't leave: {'included (expected time)' if carry else 'not included'}\n"
+        f"- Blocked hallway: {', '.join(blocked_all) if blocked_all else 'none'}"
+        + (f"; rooms cut off: {', '.join(result['cut_off'])}" if result["cut_off"] else "")
+        + f"; walking around the outside: {'allowed' if outside else 'not allowed'}\n"
+        + (f"- Blockage verdict: {compare['verdict']}. {compare['reason']} Original plan: H = "
+           f"{compare['base']['H']:.3f}, T = {compare['base']['T']:.1f} s\n" if compare is not None else "") +
         f"- Firefighters: {firefighters}, {'together' if together else 'split up'}; allowed entrances: "
         f"{', '.join(starts)}\n"
         f"- Harm H: {result['H']:.3f} (lower bound {result['bounds']['H']:.3f})\n"

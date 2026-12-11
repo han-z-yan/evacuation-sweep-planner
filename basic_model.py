@@ -132,7 +132,7 @@ def load_params(path="data/parameters.xlsx"):
 
 # %%
 NODE_KINDS = {"exit", "door", "junction", "stair"}
-EDGE_KINDS = {"corridor", "stair"}
+EDGE_KINDS = {"corridor", "stair", "outside"}
 RECT = ("x_m", "y_m", "width_m", "depth_m")
 
 
@@ -215,10 +215,24 @@ def _blank(value):
     return isinstance(value, str) and (not value.strip() or value.strip().lower() in ("nan", "none"))
 
 
+def _yes(value):
+    """True for yes / y / true / x / blocked / any nonzero number (how 'blocked' is typed)."""
+    if _blank(value):
+        return False
+    text = str(value).strip().lower()
+    if text in ("yes", "y", "true", "x", "blocked"):
+        return True
+    try:
+        return float(text) != 0
+    except ValueError:
+        return False
+
+
 def prepare_building(raw):
     """Tidy a building's tables and fill in what can be worked out: ids as text,
     floor 1 when blank, edge lengths from coordinates, stairs where a piece joins two
-    floors, room areas from rectangles, use 'office' and headcount 0 when blank.
+    floors, room areas from rectangles, use 'office' and headcount 0 when blank,
+    blocked = no when blank.
     Does not look for mistakes (check_building does that)."""
     nodes, edges, rooms = raw["nodes"].copy(), raw["edges"].copy(), raw["rooms"].copy()
     nodes["node_id"] = nodes["node_id"].astype(str).str.strip()
@@ -246,6 +260,7 @@ def prepare_building(raw):
         else ("stair" if floor_of.get(a) is not None and floor_of.get(a) != floor_of.get(b) else "corridor")
         for k, a, b in zip(edges.kind, edges.from_node, edges.to_node)
     ]
+    edges["blocked"] = [_yes(v) for v in (edges["blocked"] if "blocked" in edges else [None] * len(edges))]
 
     # Rooms
     if "name" not in rooms:
@@ -289,7 +304,10 @@ LAYOUT_HELP = [
     ("edges", "from_node, to_node", "Two points joined by a straight piece of hallway, or by a flight of stairs."),
     ("edges", "length_m", "Leave blank for hallways: it is worked out from the coordinates. REQUIRED for stairs "
                           "(the walking length along the stairs, e.g. about 10 m per floor)."),
-    ("edges", "kind", "Optional: corridor or stair. Blank: stair if the two points are on different floors."),
+    ("edges", "kind", "Optional: corridor or stair. Blank: stair if the two points are on different floors. "
+                      "(outside = a path outside the building, walked in clear air; rarely needed.)"),
+    ("edges", "blocked", "Optional: yes if this piece is blocked and cannot be used (debris, fire, locked). "
+                         "Blank means open."),
     ("rooms", "room_id", "A short unique name, e.g. R101."),
     ("rooms", "name", "Any label, e.g. Infant room. Optional."),
     ("rooms", "floor", "Floor number. Blank means 1."),
@@ -409,6 +427,17 @@ def check_building(raw):
     for r in rooms.itertuples():
         if r.door_node in ids and exits and not any(nx.has_path(G, r.door_node, x) for x in exits):
             errors.append(f"Room {r.room_id}'s door {r.door_node} cannot reach any exit. A hallway piece is missing.")
+    # Pieces marked blocked: a room they cut off is worth a warning, not an error
+    shut = {frozenset((e.from_node, e.to_node)) for e in edges.itertuples() if e.blocked}
+    if shut:
+        open_G = nx.Graph()
+        open_G.add_nodes_from(ids)
+        open_G.add_edges_from(tuple(p) for p in ({frozenset(e) for e in G.edges()} - shut) if len(p) == 2)
+        for r in rooms.itertuples():
+            if (r.door_node in ids and exits and any(nx.has_path(G, r.door_node, x) for x in exits)
+                    and not any(nx.has_path(open_G, r.door_node, x) for x in exits)):
+                warnings.append(f"Room {r.room_id} is cut off by the blocked hallway piece(s): no exit can be "
+                                "reached from its door, so it is left out of the plan.")
     warnings += [f"Point {n} is not joined to anything." for n in sorted(ids) if G.degree(n) == 0]
     return errors, warnings
 
@@ -454,37 +483,171 @@ def share_left(P, seconds_since_alarm):
     return phi((seconds_since_alarm - P["delay_mean"]) / P["delay_sd"])
 
 
+class _Reach(dict):
+    """A table of shortest walking times (or distances) from one point. A point that
+    cannot be reached at all (a blocked hallway cut the way) counts as infinitely far."""
+    def __missing__(self, key):
+        return math.inf
+
+
+def _shortest(G, weight):
+    return {a: _Reach(d) for a, d in nx.all_pairs_dijkstra_path_length(G, weight=weight)}
+
+
+def piece_label(a, b):
+    return f"{a}–{b}"
+
+
+def blocked_pieces(building):
+    """The hallway pieces marked blocked in the building's edges table, as (from, to) pairs."""
+    e = building["edges"]
+    if "blocked" not in e:
+        return []
+    return [(a, b) for a, b, x in zip(e.from_node, e.to_node, e.blocked) if _yes(x)]
+
+
+def set_blocked(building, pieces=()):
+    """A copy of the building in which exactly these pieces are blocked (none by default)."""
+    want = {frozenset(p) for p in pieces}
+    b = {k: v.copy() for k, v in building.items()}
+    b["edges"]["blocked"] = [frozenset((a, c)) in want for a, c in zip(b["edges"].from_node, b["edges"].to_node)]
+    return b
+
+
+def hallway_pieces(building):
+    """Pieces worth testing for a blockage: hallways and stairs, but not the short piece
+    from a room's door to the hallway (blocking that just shuts the room) and not
+    outside paths."""
+    doors = set(building["rooms"].door_node)
+    e = building["edges"]
+    return [(a, b) for a, b, k in zip(e.from_node, e.to_node, e.kind)
+            if k != "outside" and a not in doors and b not in doors]
+
+
+def _around(box, p, q):
+    """The shorter way around a rectangle box = (x0, x1, y0, y1) from point p to point q:
+    step out to the nearest point of the outline, follow the outline past its corners,
+    step in to q. Returns the list of points."""
+    x0, x1, y0, y1 = box
+    w, h = x1 - x0, y1 - y0
+    L = 2 * (w + h)
+
+    def onto(pt):  # nearest point on the outline
+        x, y = pt
+        cx, cy = min(max(x, x0), x1), min(max(y, y0), y1)
+        options = [(cx, y0), (x1, cy), (cx, y1), (x0, cy)]
+        return min(options, key=lambda c: math.dist(c, pt))
+
+    def pos(c):    # distance along the outline, counterclockwise from (x0, y0)
+        x, y = c
+        if abs(y - y0) < 1e-9:
+            return x - x0
+        if abs(x - x1) < 1e-9:
+            return w + (y - y0)
+        if abs(y - y1) < 1e-9:
+            return w + h + (x1 - x)
+        return 2 * w + h + (y1 - y)
+
+    cp, cq = onto(p), onto(q)
+    sp, sq = pos(cp), pos(cq)
+    ahead = (sq - sp) % L
+    corners = [((x0, y0), 0.0), ((x1, y0), w), ((x1, y1), w + h), ((x0, y1), 2 * w + h)]
+    if ahead <= L - ahead:   # counterclockwise is shorter (or equal)
+        mid = sorted((c for c, s in corners if 0 < (s - sp) % L < ahead), key=lambda c: (pos(c) - sp) % L)
+    else:
+        mid = sorted((c for c, s in corners if 0 < (sp - s) % L < L - ahead), key=lambda c: (sp - pos(c)) % L)
+    path = []
+    for pt in [tuple(p), cp, *mid, cq, tuple(q)]:
+        if not path or math.dist(path[-1], pt) > 1e-9:
+            path.append(pt)
+    return path
+
+
+OUTSIDE_MARGIN = 1.0   # m: the outside path keeps this far from the building's walls
+
+
+def outside_paths(building, margin=OUTSIDE_MARGIN):
+    """Paths around the OUTSIDE of the building between every two exits on the same
+    floor: out of one exit, around the building's bounding rectangle (margin m from the
+    walls) the shorter way, in at the other exit. Returns (exit_a, exit_b, length_m, points)."""
+    nodes, rooms = building["nodes"], building["rooms"]
+    has_rect = all(c in rooms for c in RECT)
+    out = []
+    for f, ex in nodes[nodes.kind == "exit"].groupby("floor"):
+        if len(ex) < 2:
+            continue
+        on = nodes[nodes.floor == f]
+        xs, ys = list(on.x_m.astype(float)), list(on.y_m.astype(float))
+        if has_rect:
+            rf = rooms[(rooms.floor == f) & rooms.width_m.notna()]
+            xs += list(rf.x_m.astype(float)) + list((rf.x_m + rf.width_m).astype(float))
+            ys += list(rf.y_m.astype(float)) + list((rf.y_m + rf.depth_m).astype(float))
+        box = (min(xs) - margin, max(xs) + margin, min(ys) - margin, max(ys) + margin)
+        pts = {n.node_id: (float(n.x_m), float(n.y_m)) for n in ex.itertuples()}
+        for a, b in itertools.combinations(sorted(pts), 2):
+            via = _around(box, pts[a], pts[b])
+            out.append((a, b, sum(math.dist(u, v) for u, v in zip(via, via[1:])), via))
+    return out
+
+
 def build(building, P, visibility_m=CLEAR_AIR, team_size=1, seconds_since_alarm=SECONDS_SINCE_ALARM,
-          hazard_room=None, starts=None, carry=True):
+          hazard_room=None, starts=None, carry=True, blocked=(), outside=False):
     """Steps 1 to 5. Returns everything the planner needs.
     starts: the points firefighters may start from (default: every exit).
-    carry: add the expected time to carry out people who cannot leave on their own."""
+    carry: add the expected time to carry out people who cannot leave on their own.
+    blocked: hallway pieces (from, to) that cannot be used, on top of any marked
+             blocked in the edges table. They are left out of the network.
+    outside: firefighters may walk around the outside of the building between exits."""
     nodes, edges, rooms = building["nodes"], building["edges"], building["rooms"]
+    shut = {frozenset(p) for p in [*blocked_pieces(building), *blocked]}
 
-    # Steps 1 and 2: the network, with a walking time on every piece
+    # Steps 1 and 2: the network, with a walking time on every piece. Blocked pieces are
+    # left out. Outside there is no smoke, so outside paths use the clear-air speed.
     G = nx.Graph()
     for nd in nodes.itertuples():
         G.add_node(nd.node_id, kind=nd.kind, xy=(float(nd.x_m), float(nd.y_m)), floor=int(nd.floor))
+    full = G.copy()                                    # every piece, blocked or not (for the hazard)
     for e in edges.itertuples():
-        speed = walking_speed(P, visibility_m, stair=(e.kind == "stair"))
-        G.add_edge(e.from_node, e.to_node, length=float(e.length_m), kind=e.kind, time=float(e.length_m) / speed)
-    time = dict(nx.all_pairs_dijkstra_path_length(G, weight="time"))
+        vis = CLEAR_AIR if e.kind == "outside" else visibility_m
+        speed = walking_speed(P, vis, stair=(e.kind == "stair"))
+        attrs = dict(length=float(e.length_m), kind=e.kind, time=float(e.length_m) / speed)
+        full.add_edge(e.from_node, e.to_node, **attrs)
+        if frozenset((e.from_node, e.to_node)) not in shut:
+            G.add_edge(e.from_node, e.to_node, **attrs)
+    if outside:
+        for a, b, length, via in outside_paths(building):
+            if not G.has_edge(a, b):
+                G.add_edge(a, b, length=length, kind="outside", time=length / walking_speed(P, CLEAR_AIR),
+                           via=via, via_from=a)
+    time = _shortest(G, "time")
     exits = [n for n, d in G.nodes(data=True) if d["kind"] == "exit"]
 
     S = SimpleNamespace(G=G, P=dict(P), building=building, visibility=visibility_m, team_size=team_size,
                         time=time, exits=exits, starts=list(starts) if starts else list(exits),
                         rooms=list(rooms.room_id), door=dict(zip(rooms.room_id, rooms.door_node)),
-                        hazard_room=hazard_room, seconds_since_alarm=seconds_since_alarm, carry=carry)
-    S.exit_time = {n: min(time[n][e] for e in exits) for n in G.nodes}
+                        hazard_room=hazard_room, seconds_since_alarm=seconds_since_alarm, carry=carry,
+                        blocked=[(a, b) for a, b in zip(edges.from_node, edges.to_node)
+                                 if frozenset((a, b)) in shut],
+                        outside=outside)
+    S.exit_time = {n: min((time[n][e] for e in exits), default=math.inf) for n in G.nodes}
     S.exit_of = {n: min(exits, key=lambda e: time[n][e]) for n in G.nodes}
+
+    # A room is CUT OFF when no firefighter can reach its door from an allowed starting
+    # point, or no exit can be reached from its door. It cannot be swept from inside, so it
+    # is reported and left out of the plan.
+    S.cut_off = [r for r in S.rooms if S.exit_time[S.door[r]] == math.inf
+                 or min(time[s][S.door[r]] for s in S.starts) == math.inf]
+    S.rooms = [r for r in S.rooms if r not in S.cut_off]
 
     # Step 3: room times
     S.cost = {r.room_id: room_time(P, float(r.area_m2), visibility_m, team_size, r.use) for r in rooms.itertuples()}
 
-    # Step 4: who might be inside, and how urgent the room is
+    # Step 4: who might be inside, and how urgent the room is. Nearness to the hazard uses
+    # the whole building, blocked pieces included: smoke and heat are not stopped by debris.
     F = share_left(P, seconds_since_alarm)
-    dist = dict(nx.all_pairs_dijkstra_path_length(G, weight="length"))
-    S.F, S.omega, S.rescue, rows = F, {}, {}, []
+    dist = _shortest(G, "length")
+    dist_full = _shortest(full, "length")
+    S.F, S.omega, S.rescue, S.carry_exit, rows = F, {}, {}, {}, []
     for r in rooms.itertuples():
         _, a_key, k_key, q_key = USE[r.use]
         a, kappa, N = P[a_key], P[k_key], float(r.headcount)
@@ -496,7 +659,7 @@ def build(building, P, visibility_m=CLEAR_AIR, team_size=1, seconds_since_alarm=
             D = P["D_far"]
         elif r.room_id == hazard_room:
             D = P["D_origin"]
-        elif dist[r.door_node][S.door[hazard_room]] <= P["near_m"]:
+        elif dist_full[r.door_node][S.door[hazard_room]] <= P["near_m"]:
             D = P["D_near"]
         else:
             D = P["D_far"]
@@ -512,15 +675,17 @@ def build(building, P, visibility_m=CLEAR_AIR, team_size=1, seconds_since_alarm=
         n_carry = a * N
         trips = n_carry / (team_size * P[q_key])
         trip = d_exit / P["v_carry"] + time[door][exit_near]
-        S.rescue[r.room_id] = trips * trip if carry else 0.0
+        cut = r.room_id in S.cut_off
+        S.carry_exit[r.room_id] = exit_near
+        S.rescue[r.room_id] = trips * trip if carry and not cut and trips > 0 else 0.0
         rows.append((r.room_id, r.name, r.floor, r.use, N, r.area_m2,
                      team_size * strip_width(P, visibility_m, r.use), S.cost[r.room_id] - P["t_door"] - P["t_mark"],
                      S.cost[r.room_id], p, n, kappa, D, S.omega[r.room_id],
-                     n_carry, trips, d_exit, S.rescue[r.room_id]))
+                     n_carry, trips, d_exit, S.rescue[r.room_id], cut))
     S.room_table = pd.DataFrame(rows, columns=[
         "room", "name", "floor", "use", "headcount", "area_m2", "strip_width_m", "search_s", "room_time_s",
         "p_still_inside", "expected_inside", "vulnerability", "minutes_unsurvivable", "urgency",
-        "expected_carried", "expected_trips", "exit_distance_m", "carry_out_s"]).round(4)
+        "expected_carried", "expected_trips", "exit_distance_m", "carry_out_s", "cut_off"]).round(4)
     return S
 
 # %% [markdown]
@@ -550,6 +715,8 @@ def evaluate(S, starts, routes):
             t += S.rescue[r]                           # expected carry-out: to the exit and back
             here = S.door[r]
         t += S.exit_time[here]                         # walk out by the nearest exit
+        if t == math.inf:                              # a blocked hallway makes this route impossible
+            return math.inf, math.inf, math.inf
         T = max(T, t)
         total += t
     return T, total, H / 60.0
@@ -584,7 +751,8 @@ def score(S, starts, routes):
     routes_table = pd.DataFrame(table, columns=["firefighter", "start", "order", "room", "arrive_s", "done_s",
                                                 "carry_s", "leave_s"])
     return dict(T=T, H=H, total=total, finish=finish, starts=list(starts), routes=[list(r) for r in routes],
-                names=names, table=routes_table.round(1), scenario=S)
+                names=names, table=routes_table.round(1), scenario=S, feasible=T < math.inf,
+                cut_off=list(S.cut_off), blocked=list(S.blocked))
 
 # %% [markdown]
 # ## Step 6a: trying every plan (small buildings)
@@ -649,13 +817,21 @@ def greedy(S, starts, goal):
     routes = [[] for _ in starts]
     left = list(S.rooms)
     while left:
-        u = min(range(len(starts)), key=lambda i: free[i])
+        # The firefighter who is free soonest and can still reach a room takes the next one
+        # (after a blockage some rooms may be out of a firefighter's reach).
+        for u in sorted(range(len(starts)), key=lambda i: free[i]):
+            reach = [r for r in left if S.time[pos[u]][S.door[r]] < math.inf]
+            if reach:
+                break
+        else:                                  # nobody can reach what is left: no workable plan
+            routes[0].extend(left)
+            break
         def rank(r):
             walk = S.time[pos[u]][S.door[r]]
             if goal == "harm":
                 return (-S.omega[r] / (walk + S.cost[r] + S.rescue[r]), walk)
             return (walk, 0)
-        r = min(left, key=rank)
+        r = min(reach, key=rank)
         free[u] += S.time[pos[u]][S.door[r]] + S.cost[r] + S.rescue[r]
         pos[u] = S.door[r]
         routes[u].append(r)
@@ -737,21 +913,25 @@ def lower_bounds(S, n):
       (room times + carry-outs) / n, because someone must do at least an equal share."""
     earliest = {r: min(S.time[s][S.door[r]] for s in S.starts) + S.cost[r] for r in S.rooms}
     H = sum(S.omega[r] * earliest[r] for r in S.rooms) / 60.0
-    T = max(max(earliest[r] + S.rescue[r] + S.exit_time[S.door[r]] for r in S.rooms),
+    T = max(max((earliest[r] + S.rescue[r] + S.exit_time[S.door[r]] for r in S.rooms), default=0.0),
             sum(S.cost[r] + S.rescue[r] for r in S.rooms) / n)
     return dict(H=H, T=T)
 
 
 def plan_sweep(building, P, visibility_m=CLEAR_AIR, together=False, firefighters=2, goal="harm",
                method="auto", starts=None, seconds_since_alarm=SECONDS_SINCE_ALARM, hazard_room=None, restarts=8,
-               carry=True):
+               carry=True, blocked=(), outside=False):
     """The whole model in one call.
     together: all firefighters work as one team.  goal: 'harm' or 'time'.
     method: 'auto', 'exhaustive' or 'fast'.  starts: allowed starting points (default: exits).
-    carry: include the expected time to carry out people who cannot leave on their own."""
+    carry: include the expected time to carry out people who cannot leave on their own.
+    blocked: hallway pieces (from, to) that cannot be used.  outside: allow walking around
+    the outside of the building between exits.
+    If a blockage leaves no workable plan (e.g. one firefighter, a hallway cut in two, no
+    outside path), the result has feasible = False and T = H = infinity."""
     team = firefighters if together else 1
     units = 1 if together else firefighters
-    S = build(building, P, visibility_m, team, seconds_since_alarm, hazard_room, starts, carry)
+    S = build(building, P, visibility_m, team, seconds_since_alarm, hazard_room, starts, carry, blocked, outside)
     n_plans = count_plans(len(S.rooms), units, len(S.starts))
     if method == "auto":
         method = "exhaustive" if n_plans <= EXHAUSTIVE_LIMIT else "fast"
@@ -793,7 +973,15 @@ def movements(result):
             x, y = S.G.nodes[path[0]]["xy"]
             pts = [(t, x, y, S.G.nodes[path[0]]["floor"])]
             for a, b in zip(path, path[1:]):
-                t += S.G.edges[a, b]["time"]
+                ed = S.G.edges[a, b]
+                if "via" in ed:              # outside path: follow its corners, at a steady speed
+                    via = ed["via"] if ed["via_from"] == a else ed["via"][::-1]
+                    fl = S.G.nodes[a]["floor"]
+                    for (xa, ya), (xb, yb) in zip(via, via[1:]):
+                        t += ed["time"] * math.dist((xa, ya), (xb, yb)) / ed["length"]
+                        pts.append((t, xb, yb, fl))
+                    continue
+                t += ed["time"]
                 x, y = S.G.nodes[b]["xy"]
                 pts.append((t, x, y, S.G.nodes[b]["floor"]))
             segs.append(("walk", t0, t, pts))
@@ -840,8 +1028,10 @@ def position_at(result, moves, t):
 
 
 def room_status_at(result, t):
-    """Each room's state at time t: 'unchecked', 'searching' or 'cleared'."""
+    """Each room's state at time t: 'unchecked', 'searching', 'cleared', or 'cut_off'
+    (a blockage means no firefighter can reach it from inside)."""
     status = {r: "unchecked" for r in result["scenario"].rooms}
+    status.update({r: "cut_off" for r in result["scenario"].cut_off})
     for row in result["table"].itertuples():
         if row.order == "out":
             continue
@@ -871,6 +1061,8 @@ def recommend_units(table, threshold=0.10):
     improve BOTH H and T by less than 10%. Returns (number, reason)."""
     for i in range(len(table) - 1):
         a, b = table.iloc[i], table.iloc[i + 1]
+        if a.T_s == math.inf:      # no workable plan with this few (a blockage): keep adding
+            continue
         gain_H = (a.H - b.H) / a.H if a.H > 0 else 0.0
         gain_T = (a.T_s - b.T_s) / a.T_s
         if gain_H < threshold and gain_T < threshold:
@@ -937,6 +1129,157 @@ def what_if(building, P, params=PARAMS, **options):
                          round(dH, 1), round(100 * (res["T"] / base["T"] - 1), 1)))
     return pd.DataFrame(rows, columns=["symbol", "meaning", "setting", "value", "H", "T_s",
                                        "H_change_pct", "T_change_pct"])
+
+# %% [markdown]
+# ## Blocked hallways
+#
+# Just before the sweep, responders find a hallway piece blocked. The piece is taken
+# out of the network, every walking time and carry-out is worked out again with
+# Dijkstra, and the planner makes a new plan from scratch.
+#
+# **Does the blockage meaningfully disrupt the plan?** Two tests:
+# 1. The original plan *uses* the piece: some firefighter's walk (or an expected
+#    carry-out trip) goes through it. If not, nothing changes at all: the old plan is
+#    still possible at the same cost, and removing a piece can never make any plan
+#    faster, so the old plan is still the best.
+# 2. The new best plan is at least 10% worse in T or in H (the group's 10% rule).
+# Verdicts: "no effect" (fails test 1), "minor" (passes 1, fails 2), "meaningful"
+# (passes both), "severe" (a room is cut off, or no plan can reach every room).
+
+# %%
+def pieces_used(result):
+    """Every hallway piece the plan walks through: each walk on the fastest path, and
+    each expected carry-out trip (shortest path to the nearest exit and back)."""
+    S = result["scenario"]
+    used = set()
+
+    def add(a, b, weight):
+        p = nx.shortest_path(S.G, a, b, weight=weight)
+        used.update(frozenset(e) for e in zip(p, p[1:]))
+
+    for start, rooms in zip(result["starts"], result["routes"]):
+        here = start
+        for r in rooms:
+            d = S.door[r]
+            add(here, d, "time")
+            if S.rescue[r] > 0:
+                add(d, S.carry_exit[r], "length")
+                add(S.carry_exit[r], d, "time")
+            here = d
+        add(here, S.exit_of[here], "time")
+    return used
+
+
+def _stops(result):
+    """{room: (firefighter, stop number, search done at)} for a plan."""
+    t = result["table"]
+    t = t[t.order != "out"]
+    return {row.room: (row.firefighter, int(row.order), float(row.done_s)) for row in t.itertuples()}
+
+
+def _pct(new, old):
+    if old == 0:
+        return 0.0
+    return 100 * (new / old - 1)
+
+
+def compare_blockage(building, P, blocked=(), threshold=0.10, base=None, **options):
+    """Original plan (nothing blocked) against the re-planned sweep with `blocked`
+    pieces (plus any marked blocked in the building) taken out. options go to
+    plan_sweep. Returns a dict with both results, the verdict and two tables."""
+    options.pop("blocked", None)
+    clean = set_blocked(building, ())
+    pieces = sorted({tuple(p) for p in [*blocked_pieces(building), *blocked]})
+    if base is None:
+        base = plan_sweep(clean, P, **options)
+    new = plan_sweep(clean, P, blocked=pieces, **options)
+    S_new = new["scenario"]
+    used = pieces_used(base)
+    uses = [p for p in pieces if frozenset(p) in used]
+
+    # The original plan kept as it is, walking around the blockage (cut-off rooms dropped)
+    kept_routes = [[r for r in route if r not in S_new.cut_off] for route in base["routes"]]
+    kept_T, _, kept_H = evaluate(S_new, base["starts"], kept_routes)
+    dH, dT = _pct(new["H"], base["H"]), _pct(new["T"], base["T"])
+    names = ", ".join(piece_label(*p) for p in pieces)
+    if not new["feasible"]:
+        verdict = "severe"
+        reason = (f"With {names} blocked, no plan reaches every room from inside: the building is cut into parts "
+                  "and there are fewer firefighters than parts. Allow walking around outside between exits, or "
+                  "add firefighters.")
+    elif new["cut_off"]:
+        verdict = "severe"
+        reason = (f"With {names} blocked, {', '.join(new['cut_off'])} can't be reached from any entrance, so it "
+                  "can't be swept from inside (left out of H and T).")
+    elif not uses:
+        verdict = "no effect"
+        reason = (f"The original plan never goes through {names}, so it is still possible at the same cost, and it "
+                  "is still the best plan.")
+    elif dT >= 100 * threshold or dH >= 100 * threshold:
+        verdict = "meaningful"
+        reason = (f"The original plan goes through {', '.join(piece_label(*p) for p in uses)}, and the best new "
+                  f"plan is {dT:+.0f}% in T and {dH:+.0f}% in H: at least {100 * threshold:.0f}% worse.")
+    else:
+        verdict = "minor"
+        reason = (f"The original plan goes through {', '.join(piece_label(*p) for p in uses)}, but the best new "
+                  f"plan is only {dT:+.0f}% in T and {dH:+.0f}% in H: under {100 * threshold:.0f}% worse.")
+
+    def routes_text(res):
+        return "; ".join(f"{n} from {s}: {' → '.join(r) if r else '(nothing)'}"
+                         for n, s, r in zip(res["names"], res["starts"], res["routes"]))
+
+    summary = pd.DataFrame([
+        ("Original plan, nothing blocked", base["H"], base["T"], 0.0, 0.0, routes_text(base)),
+        ("Original plan kept, walking around the blockage", kept_H, kept_T, _pct(kept_H, base["H"]),
+         _pct(kept_T, base["T"]), routes_text(base) if kept_T < math.inf else "impossible: a route is cut"),
+        ("Revised plan (re-planned)", new["H"], new["T"], dH, dT, routes_text(new)),
+    ], columns=["plan", "H", "T_s", "H_change_pct", "T_change_pct", "routes"])
+
+    before, after = _stops(base), _stops(new)
+    rows = []
+    for r in building["rooms"].room_id:
+        b, a = before.get(r), after.get(r)
+        rows.append((r, b[0] if b else "", b[1] if b else None, b[2] if b else None,
+                     a[0] if a else ("cut off" if r in new["cut_off"] else ""), a[1] if a else None,
+                     a[2] if a else None, (a[2] - b[2]) if a and b else None,
+                     bool(a and b and a[0] != b[0])))
+    rooms = pd.DataFrame(rows, columns=["room", "before_by", "before_stop", "before_done_s", "after_by",
+                                        "after_stop", "after_done_s", "done_change_s", "changed_hands"])
+    return dict(base=base, new=new, clean=clean, pieces=pieces, uses=uses, verdict=verdict, reason=reason,
+                H_change_pct=dH, T_change_pct=dT, kept_H=kept_H, kept_T=kept_T,
+                summary=summary, rooms=rooms, cut_off=list(new["cut_off"]))
+
+
+VERDICT_ORDER = {"severe": 0, "meaningful": 1, "minor": 2, "no effect": 3}
+
+
+def blockage_scan(building, P, pieces=None, threshold=0.10, **options):
+    """Block each hallway piece on its own and re-plan. A piece the original plan never
+    uses cannot change anything (see above), so it is not re-planned. Returns a table,
+    the most disruptive pieces first."""
+    options.pop("blocked", None)
+    clean = set_blocked(building, ())
+    base = plan_sweep(clean, P, **options)
+    used = pieces_used(base)
+    pieces = hallway_pieces(clean) if pieces is None else pieces
+    length = {frozenset((a, b)): (k, l) for a, b, k, l in zip(clean["edges"].from_node, clean["edges"].to_node,
+                                                               clean["edges"].kind, clean["edges"].length_m)}
+    rows = []
+    for a, b in pieces:
+        kind, metres = length.get(frozenset((a, b)), ("", float("nan")))
+        if frozenset((a, b)) not in used:
+            rows.append((piece_label(a, b), a, b, kind, metres, False, base["H"], base["T"], 0.0, 0.0, "",
+                         "no effect"))
+            continue
+        c = compare_blockage(clean, P, [(a, b)], threshold, base=base, **options)
+        rows.append((piece_label(a, b), a, b, kind, metres, True, c["new"]["H"], c["new"]["T"],
+                     c["H_change_pct"], c["T_change_pct"], ", ".join(c["cut_off"]), c["verdict"]))
+    table = pd.DataFrame(rows, columns=["piece", "from_node", "to_node", "kind", "length_m", "plan_uses_it", "H",
+                                        "T_s", "H_change_pct", "T_change_pct", "rooms_cut_off", "verdict"])
+    table["rank"] = table.verdict.map(VERDICT_ORDER)
+    worst = table[["H_change_pct", "T_change_pct"]].replace(math.inf, 1e18).max(axis=1)
+    table = table.assign(worst=worst).sort_values(["rank", "worst"], ascending=[True, False])
+    return table.drop(columns=["rank", "worst"]).reset_index(drop=True), base
 
 # %% [markdown]
 # ## Charts
@@ -1025,11 +1368,22 @@ def plot_route_map(result, title="Routes on the floor plan"):
             cx, cy = x0 + r.width_m / 2, r.y_m + r.depth_m / 2
         else:
             cx, cy = xy[r.door_node]
-        name, k = who[r.room_id]
-        ax.text(cx, cy, f"{r.room_id}\n{name} #{k}", ha="center", va="center", color=INK, fontsize=8)
+        label = f"{who[r.room_id][0]} #{who[r.room_id][1]}" if r.room_id in who else "cut off"
+        ax.text(cx, cy, f"{r.room_id}\n{label}", ha="center", va="center", color=INK, fontsize=8)
     for a, c in G.edges():
-        style = "--" if G.edges[a, c]["kind"] == "stair" else "-"
+        ed = G.edges[a, c]
+        if ed["kind"] == "outside":      # drawn along its corners, outside the walls
+            via = ed.get("via", [G.nodes[a]["xy"], G.nodes[c]["xy"]])
+            fl = G.nodes[a]["floor"]
+            ax.plot([x + shift[fl] for x, _ in via], [y for _, y in via], ":", color=MUTED, linewidth=1.2, zorder=1)
+            continue
+        style = "--" if ed["kind"] == "stair" else "-"
         ax.plot([xy[a][0], xy[c][0]], [xy[a][1], xy[c][1]], style, color=GRID, linewidth=5, zorder=1)
+    for k, (a, c) in enumerate(S.blocked):   # blocked pieces: red, with a cross in the middle
+        ax.plot([xy[a][0], xy[c][0]], [xy[a][1], xy[c][1]], "-", color="#d64545", linewidth=5, zorder=1.5,
+                label="blocked" if k == 0 else None)
+        ax.scatter((xy[a][0] + xy[c][0]) / 2, (xy[a][1] + xy[c][1]) / 2, s=110, marker="X", color="#d64545",
+                   edgecolors="white", zorder=4)
     for n, d in G.nodes(data=True):
         if d["kind"] == "exit":
             ax.scatter(*xy[n], s=60, marker="s", color=INK, zorder=3)
@@ -1063,7 +1417,8 @@ def plot_units(table, title="Effect of adding firefighters"):
         ax.plot(table.firefighters, table[col], color=BLUE, linewidth=2, marker="o", markersize=8,
                 markeredgecolor="white", markeredgewidth=2)
         ax.set_xticks(list(table.firefighters))
-        ax.set_ylim(0, 1.15 * max(table[col].max(), 1e-9))
+        finite = table[col].replace(math.inf, float("nan"))   # no workable plan = infinite: left off
+        ax.set_ylim(0, 1.15 * max(finite.max() if finite.notna().any() else 0, 1e-9))
         ax.grid(axis="y", color=GRID, linewidth=1)
         for x, y in zip(table.firefighters, table[col]):
             ax.annotate(f"{y:.3g}", (x, y), textcoords="offset points", xytext=(0, 8), ha="center", color=INK,
@@ -1081,7 +1436,8 @@ def plot_smoke(curve, title="How smoke changes the sweep"):
                                        ("T_split_s", "T_together_s", "Sweep time T (s)"))):
         ax.plot(curve.visibility_m, curve[a], color=BLUE, linewidth=2, label="Split up")
         ax.plot(curve.visibility_m, curve[b], color=ORANGE, linewidth=2, label="Stay together")
-        ax.set_ylim(0, 1.15 * max(curve[[a, b]].max().max(), 1e-9))
+        finite = curve[[a, b]].replace(math.inf, float("nan"))
+        ax.set_ylim(0, 1.15 * max(finite.max().max() if finite.notna().any().any() else 0, 1e-9))
         ax.grid(axis="y", color=GRID, linewidth=1)
         _style(ax, "Visibility (m): smaller means thicker smoke", name)
     axes[1].legend(frameon=False, labelcolor=INK)
@@ -1265,10 +1621,75 @@ def run_tests():
     row = best_C["table"].iloc[1]                     # FF1's second room, R4
     assert row.room == "R4" and abs(row.leave_s - row.done_s - round(r_end, 1)) < 0.11
 
+    # Tests 18 to 23: blocked hallways (all with carry-out, as in Test 17).
+    # Test 18: Figure 1 with J2-J3 (the hallway between the middle and east doors) blocked.
+    # The hallway is cut in two: R2, R5 only from the west, R3, R6 only from the east. The
+    # original plan's FF2 needs J2-J3 to reach R5, so it is impossible. The east firefighter
+    # can only do R3, R6: finish times e + c and e + 2c + d + r_end. The west firefighter does
+    # the other four, R1, R4, R2, R5: finish times e + c, e + 2c + d + r_end,
+    # e + 3c + d + s + 2 r_end, e + 4c + 2d + s + 2 r_end + r_mid; then R5's carry-out and the
+    # walk out by EW, 10 m away. T is the west firefighter's finish.
+    blk = compare_blockage(B, P, [("J2", "J3")])
+    new = blk["new"]
+    assert new["routes"] == [["R1", "R4", "R2", "R5"], ["R3", "R6"]] and new["starts"] == ["EW", "EE"]
+    west = [e + c, e + 2 * c + d + r_end, e + 3 * c + d + s + 2 * r_end, e + 4 * c + 2 * d + s + 2 * r_end + r_mid]
+    east = [e + c, e + 2 * c + d + r_end]
+    assert abs(new["H"] - w * (sum(west) + sum(east)) / 60) < 1e-9
+    assert abs(new["T"] - (west[-1] + r_mid + 10 / u)) < 1e-9
+    assert blk["verdict"] == "meaningful" and blk["kept_T"] == math.inf
+    assert blk["rooms"].set_index("room").changed_hands.sum() == 1          # only R5 changes hands
+
+    # Test 19: blocking next to an exit (EW-J1) breaks the plan too, but both firefighters
+    # simply enter from EE: under 10% worse, so "minor".
+    assert compare_blockage(B, P, [("EW", "J1")])["verdict"] == "minor"
+
+    # Test 20: a piece the original plan never uses changes nothing. Figure 1 with three
+    # firefighters never walks J2-J3 (two enter from the west, one from the east); blocking
+    # it and re-planning in full gives the same H and T, and the verdict "no effect".
+    base3 = plan_sweep(B, P, firefighters=3, hazard_room="R3")
+    unused = [p for p in hallway_pieces(B) if frozenset(p) not in pieces_used(base3)]
+    assert unused == [("J2", "J3")]
+    res = plan_sweep(B, P, firefighters=3, hazard_room="R3", blocked=unused)
+    assert abs(res["H"] - base3["H"]) < 1e-9 and abs(res["T"] - base3["T"]) < 1e-9
+    assert compare_blockage(B, P, unused, firefighters=3, hazard_room="R3")["verdict"] == "no effect"
+
+    # Test 21: one firefighter cannot cover a hallway cut in two from inside: no workable
+    # plan. With the outside path (out of one exit, around the building 1 m from the walls,
+    # in at the other: 1 + 7 + 20 + 7 + 1 = 36 m) the plan works again.
+    assert not plan_sweep(B, P, firefighters=1, blocked=[("J2", "J3")])["feasible"]
+    assert [round(l, 9) for *_, l, _ in outside_paths(B)] == [36.0]
+    one = plan_sweep(B, P, firefighters=1, blocked=[("J2", "J3")], outside=True)
+    assert one["feasible"] and math.isfinite(one["T"])
+    assert any(G_kind == "outside" for *_, G_kind in one["scenario"].G.edges(data="kind"))
+
+    # Test 22: blocking a door piece cuts the room off: it is listed, left out of the plan,
+    # and the building check warns (not an error). The 'blocked' column survives a save.
+    shut = set_blocked(B, [("D6", "J3")])
+    res = plan_sweep(shut, P)
+    assert res["cut_off"] == ["R6"] and all("R6" not in r for r in res["routes"])
+    errs, warns = check_building(shut)
+    assert errs == [] and any("R6 is cut off" in m for m in warns)
+    import io
+    buf = io.BytesIO()
+    save_building(shut, buf)
+    assert blocked_pieces(load_building(io.BytesIO(buf.getvalue()))) == [("D6", "J3")]
+
+    # Test 23: with blockages, the fast method still finds the best plan on Figure 1 for every
+    # single blocked hallway piece, both goals, and the lower bounds still hold.
+    for p in hallway_pieces(B):
+        for goal in ("harm", "time"):
+            ex_ = plan_sweep(B, P, goal=goal, method="exhaustive", blocked=[p])
+            fa = plan_sweep(B, P, goal=goal, method="fast", blocked=[p])
+            assert plan_key(ex_["scenario"], ex_["starts"], ex_["routes"], goal) == \
+                plan_key(fa["scenario"], fa["starts"], fa["routes"], goal)
+            assert ex_["bounds"]["H"] <= ex_["H"] + 1e-9 and ex_["bounds"]["T"] <= ex_["T"] + 1e-9
+
     print("All basic-model tests passed.")
     print(f"Figure 1, clear air, no carry-out: fastest T = {best_T['T']:.1f} s; least harm H = {best_H['H']:.3f} "
           f"with T = {best_H['T']:.1f} s; together T = {30 / 0.9 + 150:.1f} s")
     print(f"Figure 1, clear air, with carry-out: least harm H = {best_C['H']:.3f} with T = {best_C['T']:.1f} s")
+    print(f"Figure 1, J2-J3 blocked: least harm H = {new['H']:.3f} with T = {new['T']:.1f} s "
+          f"({blk['T_change_pct']:+.0f}% T, {blk['H_change_pct']:+.0f}% H: {blk['verdict']})")
 
 # %% [markdown]
 # ## Demo run
@@ -1301,6 +1722,14 @@ def demo(save_dir=None, show=False):
             figs.update({"figure1_smoke": plot_smoke(curve), "figure1_what_if_T": plot_what_if(wi, "T_change_pct"),
                          "figure1_what_if_H": plot_what_if(wi, "H_change_pct")})
             tables.update({"figure1_strategies": strategies, "figure1_what_if": wi})
+            blk = compare_blockage(building, P, [("J2", "J3")])
+            scan, _ = blockage_scan(building, P)
+            print(f"\nBlocked J2-J3: {blk['verdict']}. {blk['reason']}")
+            print(blk["summary"].drop(columns="routes").round(3).to_string(index=False))
+            print(scan.drop(columns=["from_node", "to_node"]).round(2).to_string(index=False))
+            figs.update({"figure1_blocked_route_map": plot_route_map(blk["new"], "figure1: J2–J3 blocked, re-planned")})
+            tables.update({"figure1_blockage_comparison": blk["summary"], "figure1_blockage_rooms": blk["rooms"],
+                           "figure1_blockage_scan": scan})
         if save_dir:
             os.makedirs(save_dir, exist_ok=True)
             for name, tbl in tables.items():

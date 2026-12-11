@@ -11,3 +11,7 @@ output_basic/
 
 # Copyrighted or course-internal material: kept locally, not published
 reference/
+
+# Rust build output
+rust_app/target/
+building.json

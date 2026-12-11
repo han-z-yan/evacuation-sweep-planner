@@ -20,9 +20,9 @@ A five-person high-school modeling project for MAT690 Mathematical Modeling (Dr.
 
 Work on **`basic_model.py`** (write-up `docs/basic_model.md`), not the full two-pass model, which stays untouched as a source for later extensions. The group has been told.
 
-Built and approved by the user on Dec 4: (1) stairs and multiple floors, (2) room types and occupants, (3) a fast method for big buildings (greedy + small changes + restarts, with lower bounds), (4) the best number of firefighters and starting points with the group's 10% rule, (5) a harm score: the goal is **minimize harm H, then T**. Added Dec 7 (approved by the user): (6) carrying out people who cannot leave on their own, as an expected round-trip time per room (`carry=True` by default). Not yet chosen: redundancy (second check), hazard extensions (spreading fire, communication failure), sensors. **Ask the user before adding features**: they approve the feature list first.
+Built and approved by the user on Dec 4: (1) stairs and multiple floors, (2) room types and occupants, (3) a fast method for big buildings (greedy + small changes + restarts, with lower bounds), (4) the best number of firefighters and starting points with the group's 10% rule, (5) a harm score: the goal is **minimize harm H, then T**. Added Dec 7 (approved by the user): (6) carrying out people who cannot leave on their own, as an expected round-trip time per room (`carry=True` by default). Added Dec 8 (approved by the user, items 1–5 of the blocked-hallway plan): (7) blocked hallway pieces (`blocked=` in `plan_sweep`, or a `blocked` column in the edges tab), split buildings and cut-off rooms handled, `compare_blockage()` with the meaningful-disruption verdict, `blockage_scan()`, and an optional path around the outside between exits (`outside=True`, off by default). Not yet chosen: redundancy (second check), hazard extensions (spreading fire, communication failure), sensors. **Ask the user before adding features**: they approve the feature list first.
 
-Run: `python basic_model.py` (17 tests, then tables and charts to `output_basic/`, a few seconds). A correct run prints `All basic-model tests passed.`, then `Figure 1, clear air, no carry-out: fastest T = 146.7 s; least harm H = 0.518 with T = 146.7 s; together T = 183.3 s` and `Figure 1, clear air, with carry-out: least harm H = 0.527 with T = 152.3 s`.
+Run: `python basic_model.py` (23 tests, then tables and charts to `output_basic/`, a few seconds). A correct run prints `All basic-model tests passed.`, then `Figure 1, clear air, no carry-out: fastest T = 146.7 s; least harm H = 0.518 with T = 146.7 s; together T = 183.3 s` and `Figure 1, clear air, with carry-out: least harm H = 0.527 with T = 152.3 s` and `Figure 1, J2-J3 blocked: least harm H = 0.569 with T = 197.0 s (+29% T, +8% H: meaningful)`.
 
 Visualizer (only the user uses it, on this Mac): `.venv/bin/streamlit run visualizer.py`. Layouts come in as **format A** workbooks (tabs nodes, edges, rooms; see `docs/basic_model.md` and `data/template_building.xlsx`). `data/test_building_two_floor.xlsx` is a made-up test building, not building 2 or 3.
 
@@ -54,6 +54,7 @@ Full formulas, the Figure 1 hand solution, the proof and the open modeling choic
 | `data/test_building_two_floor.xlsx` | Made-up two-floor daycare/office building for testing (not building 2 or 3). |
 | `.streamlit/config.toml` | Forces the light theme. |
 | `sweep_model.py` | Full model: both algorithms, tests, charts. Importable; also a script. |
+| `rust_app/` | Rust/egui desktop port of `sweep_model.py` (full model, not the basic model), added Dec 11 from the user's zip, unchanged. Not built here (no Rust on this Mac). |
 | `sweep_model.ipynb` | The same code as a Colab notebook for teammates. |
 | `test_sweep_model.py` | Runs the hand-answer tests. |
 | `requirements.txt` | pandas, networkx, matplotlib, openpyxl. |

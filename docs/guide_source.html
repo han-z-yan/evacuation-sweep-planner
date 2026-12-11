@@ -69,7 +69,7 @@
   <div style="height: 14px"></div>
   <div class="small">MAT690 Mathematical Modeling · HiMCM 2025 Problem A: Emergency Evacuation Sweeps</div>
   <h1>Sweep Planner</h1>
-  <div class="sub">How to use it, and the math behind it · team guide · updated December 7, 2026</div>
+  <div class="sub">How to use it, and the math behind it · team guide · updated December 11, 2026</div>
 
   <div class="linkbox">
     <div class="small" style="margin-bottom:3px">Code, data and this guide:</div>
@@ -89,8 +89,9 @@
   <b>Requirement 3</b>: any building, the order of rooms, the best number of firefighters and their
   starting points, and the minimum time.
   It also gives a head start on <b>Requirement 4</b>: high-risk rooms are prioritized, it shows what happens
-  with fewer firefighters than the best number, smoke is modeled, and firefighters carry out people who can't
-  leave on their own.</p>
+  with fewer firefighters than the best number, smoke is modeled, firefighters carry out people who can't
+  leave on their own, and a <b>hallway found blocked</b> just before the sweep is handled by re-planning and
+  comparing with the original.</p>
 
   <div class="note"><b>Every number in this guide uses placeholder parameters.</b> They change when
   Person 1 freezes the parameter sheet. Do not quote them in the report as sourced facts.</div>
@@ -100,13 +101,13 @@
     <div><b>Part 1: Using the planner</b>
       <ol type="a" style="margin-top:2px"><li>Getting it running (one-time setup)</li><li>A tour of the page</li>
       <li>Reading a plan</li><li>Team size, smoke and sensitivity</li>
-      <li>Making your own building</li><li>Exporting for the report</li></ol></div>
+      <li>Making your own building</li><li>Exporting for the report</li><li>A blocked hallway</li></ol></div>
     <div><b>Part 2: The math</b>
       <ol type="a" style="margin-top:2px"><li>The model in six steps</li><li>Symbols and parameters</li>
       <li>Steps 1–3: network, walking, room time</li><li>Step 4: who is inside, and urgency</li>
       <li>Steps 5–6: carrying people out; scoring a plan (H and T)</li><li>Finding the best plan</li>
       <li>Hand solutions for Figure 1</li><li>Results so far</li>
-      <li>Assumptions and weaknesses</li></ol></div>
+      <li>Blocked hallways</li><li>Assumptions and weaknesses</li></ol></div>
   </div>
 
   <p class="small" style="margin-top:14px">Prepared by Person 2/3 with help from Claude (Anthropic), an AI
@@ -173,6 +174,19 @@ streamlit run visualizer.py</pre></div>
   <p class="cap">The Plan tab for the two-floor test building, with a kitchen fire (R104) and two firefighters.
   (Screenshot from before carry-out was added, so its numbers are lower than the app shows now.)</p>
 
+  <h4>The four boxes at the top of the Plan tab</h4>
+  <ul>
+    <li><b>Harm H</b>: the plan's harm score (Part 2e). Lower is better. The <i>lower bound</i> is a number no
+    plan can beat.</li>
+    <li><b>Everyone out (T)</b>: minutes:seconds until the last firefighter walks out, with its lower bound.</li>
+    <li><b>Team</b>: the number of firefighters, how they work, and the entrances the planner chose.</li>
+    <li><b>Plan quality</b>: either <i>Best possible</i> (every plan was checked) or <i>Fast method</i> (too many to
+    check; the fast method matched the true best in 120 of 120 tests).</li>
+  </ul>
+  <div class="tip">Big buildings (more than 20 rooms, like the 10-story tower): the fast method skips its random
+  restarts (“quick setting”), and the Team size, Smoke and Sensitivity tabs wait for a <b>Run</b> switch, because
+  each one plans the whole building many times.</div>
+
   <div class="two">
   <div>
   <h4>Sidebar: the scenario</h4>
@@ -186,6 +200,10 @@ streamlit run visualizer.py</pre></div>
     <tr><td>Firefighters</td><td>How many, and whether they <i>split up</i> or <i>stay together</i> as one team.</td></tr>
     <tr><td>Hazard</td><td>The room with the fire or gas leak. It and nearby rooms become urgent.</td></tr>
     <tr><td>Visibility</td><td>Smoke. 30 m is clear air; below 10 m walking slows; below about 1 m searching slows too.</td></tr>
+    <tr><td>Blocked hallway</td><td>Hallway pieces found blocked before the sweep. The sweep is re-planned without
+      them (1g, 2i).</td></tr>
+    <tr><td>Walk around outside</td><td>Off (default). On: a firefighter may leave by one exit and walk around the
+      building to another.</td></tr>
     <tr><td>Carry out</td><td>On (default): after searching a room, the firefighter carries out the people who can't
       leave on their own, and the expected time is added (2e).</td></tr>
     <tr><td>More settings</td><td>Where firefighters may enter (default: every exit), seconds since the alarm,
@@ -197,6 +215,7 @@ streamlit run visualizer.py</pre></div>
   <table>
     <tr><th>Tab</th><th>What you get</th></tr>
     <tr><td>Plan</td><td>The headline numbers, the animated floor plan, the plan in words, a timeline, and room and route tables.</td></tr>
+    <tr><td>Blocked hallway</td><td>Original against revised plan, the verdict, and which blockage would hurt most.</td></tr>
     <tr><td>Team size</td><td>The best plan for 1, 2, 3… firefighters and the recommended number (the 10% rule).</td></tr>
     <tr><td>Smoke</td><td>Harm and time from clear air to dense smoke, split up versus together.</td></tr>
     <tr><td>Sensitivity</td><td>Which parameters move the results most (for Person 1 and Section 10).</td></tr>
@@ -207,18 +226,7 @@ streamlit run visualizer.py</pre></div>
   </div>
   </div>
 
-  <h4>The four boxes at the top of the Plan tab</h4>
-  <ul>
-    <li><b>Harm H</b>: the plan's harm score (Part 2e). Lower is better. The <i>lower bound</i> is a number no
-    plan can beat.</li>
-    <li><b>Everyone out (T)</b>: minutes:seconds until the last firefighter walks out, with its lower bound.</li>
-    <li><b>Team</b>: the number of firefighters, how they work, and the entrances the planner chose.</li>
-    <li><b>Plan quality</b>: either <i>Best possible</i> (every plan was checked) or <i>Fast method</i> (too many to
-    check; the fast method matched the true best in 120 of 120 tests).</li>
-  </ul>
-  <div class="tip">Big buildings (more than 20 rooms, like the 10-story tower): the fast method skips its random
-  restarts (“quick setting”), and the Team size, Smoke and Sensitivity tabs wait for a <b>Run</b> switch, because
-  each one plans the whole building many times.</div>
+
 </div>
 
 <div class="page">
@@ -286,7 +294,8 @@ streamlit run visualizer.py</pre></div>
       stair. Firefighters start at exits unless you allow other points (More settings).</td></tr>
     <tr><td>edges</td><td><code>from_node, to_node, length_m, kind</code></td><td>Leave <code>length_m</code> blank for
       hallways: it is worked out from the coordinates. <b>Stairs need a length</b> (walking length along the stairs,
-      roughly 10 m per floor). <code>kind</code> is optional (corridor or stair).</td></tr>
+      roughly 10 m per floor). <code>kind</code> is optional (corridor or stair). Optional <code>blocked</code>:
+      yes if the piece can't be used.</td></tr>
     <tr><td>rooms</td><td><code>room_id, name, floor, x_m, y_m, width_m, depth_m, door_node, use, headcount</code></td>
       <td>(x_m, y_m) is the room's lower-left corner; area = width × depth. <code>use</code>: office, kitchen, lab,
       warehouse, storage, classroom, preschool (ages 3–6), infant (ages 0–2). <code>headcount</code>: people normally
@@ -299,13 +308,14 @@ streamlit run visualizer.py</pre></div>
     <li><i>“door … cannot reach any exit”</i>: a hallway piece is missing.</li>
     <li><i>“joins floors … give its length_m”</i>: a stair needs a length.</li>
     <li><i>“door is … m from the room's outline”</i>: a coordinate is probably mistyped.</li>
+    <li><i>“… is cut off by the blocked hallway piece(s)”</i>: a warning, not an error. That room is left out of the plan.</li>
   </ul></p>
   <p class="small"><b>Size limit:</b> up to about 7 rooms, the planner checks every plan. Above that it uses the
   fast method, which handles 20 or more rooms in seconds.</p>
 </div>
 
 <div class="page">
-  <img class="shot" src="guide_images/building.jpg" style="width:70%">
+  <img class="shot" src="guide_images/building.jpg" style="width:52%">
   <p class="cap">Building tab: the check result, then the drawing with every point's name (for spotting typos), then editable tables.</p>
 
   <h3>1f. Exporting for the report</h3>
@@ -318,9 +328,28 @@ streamlit run visualizer.py</pre></div>
     Good for showing the group or the teacher.</li>
     <li><b>building.xlsx</b>: the building as currently edited. <b>summary.md</b>: a text summary of the settings and
     results for the report writers to copy from.</li>
+    <li>With a blocked hallway: <b>blockage_comparison.csv</b>, <b>blockage_rooms.csv</b>,
+    <b>blockage_scan.csv</b> and <b>route_map_original.png</b> (the plan before the blockage).</li>
   </ul>
   <div class="note">Before any number goes in the report: write down the settings that produced it (the summary
   does this for you), and rerun it after Person 1 freezes the parameters.</div>
+
+  <h3>1g. A blocked hallway</h3>
+  <ol>
+    <li>In the sidebar, under Situation, pick the piece in <b>Blocked hallway</b> (for Figure 1, try
+    <code>J2–J3</code>). Pieces are named by their two end points; door pieces say which room they lead to.
+    You can also tick <code>blocked</code> in the Building tab's hallway table or in the workbook.</li>
+    <li>The Plan tab now shows the <b>revised</b> plan. The blocked piece is drawn red with a ✕, and a room that
+    can't be reached at all is grey and listed above the map.</li>
+    <li>Open the <b>Blocked hallway</b> tab for the comparison: the verdict (no effect, minor, meaningful or severe,
+    see 2i), three boxes (original plan, original plan kept as is, revised plan), the two plans side by side, and a
+    room-by-room table showing who clears each room and how much later.</li>
+    <li>Under <b>Which blockage would hurt most?</b> the app blocks every hallway and stair piece in turn and ranks
+    them. For buildings over 20 rooms it waits for a switch.</li>
+  </ol>
+  <div class="tip">If the page says <b>“No plan can reach every room”</b>, the blockage cut the building into parts and
+  there are too few firefighters to cover them from inside. Turn on <b>Allow walking around the outside</b>, add a
+  firefighter, or switch to <i>Split up</i>.</div>
 </div>
 
 <!-- ============================== PART 2 ============================== -->
@@ -647,7 +676,78 @@ streamlit run visualizer.py</pre></div>
   <p class="small">In the tower, carrying people down from high floors is slow (about 100 m at 0.2 m/s from floor
   10), so v<sub>carry</sub> matters a lot in tall buildings. With 2 firefighters the tower takes 105 minutes.</p>
 
-  <h3>2i. Assumptions and weaknesses</h3>
+</div>
+
+<div class="page">
+  <h3>2i. Blocked hallways (the Requirement 4 twist)</h3>
+  <p><b>The question.</b> Just before the sweep starts, responders find a hallway piece blocked. Which piece would
+  disrupt the plan, why, and how do the plan and the time change?</p>
+  <p><b>How the model changes.</b> Almost nothing is new:</p>
+  <ol>
+    <li>The blocked piece is <b>taken out of the network</b>. Every walking time is a shortest path (Dijkstra), so all of
+    them are worked out again without it. A walk that used the piece takes the next-best way around, or becomes
+    impossible.</li>
+    <li>Carry-outs go to the nearest exit that can <b>still be reached</b>, so they can get much longer.</li>
+    <li>The planner makes a <b>new plan from scratch</b>. The responders know before they go in.</li>
+    <li>Nearness to the hazard still counts the blocked piece: debris does not stop smoke and heat.</li>
+  </ol>
+  <p>Two new outcomes: a room can be <b>cut off</b> (no entrance can reach it; it is reported and left out of H and
+  T), or there may be <b>no workable plan</b> (the building is cut into parts and there are fewer firefighters than
+  parts). <b>Walking around the outside</b> is an option, off by default: out of one exit, around the building's
+  rectangle 1 m from the walls the shorter way, in at another exit, at the clear-air speed. In Figure 1 that is
+  1 + 7 + 20 + 7 + 1 = 36 m.</p>
+
+  <h4>What counts as a meaningful disruption</h4>
+  <div class="formula"><span class="eq">Test 1: the original plan uses the piece (a walk, or an expected carry-out trip, goes through it)
+Test 2: the best new plan is at least 10% worse in T or in H   (the same 10% line as the team-size rule)</span>
+  <span class="why">No effect = fails test 1 · Minor = passes 1, fails 2 · Meaningful = passes both · Severe = a room is
+  cut off, or no plan can reach every room</span></div>
+  <div class="proof"><b>Why “no effect” is exact.</b> Taking a piece away can only make walking times longer or the
+  same, so no plan gets better: the new best ≥ the old best. If the original plan never uses the piece, it is still
+  possible at the same cost: the new best ≤ the old best. So they are equal. (Test 20 checks this by re-planning
+  anyway.)</div>
+
+  <h4>Our choice for Figure 1: J2–J3, the middle of the hallway</h4>
+  <div class="two">
+    <div><img src="guide_images/blocked_original.png" style="width:100%"></div>
+    <div><img src="guide_images/blocked_revised.png" style="width:100%"></div>
+  </div>
+  <p class="cap">Two firefighters, clear air, no hazard, carry-out on. Left: the original plan. Right: with J2–J3
+  blocked (red ✕), R5 moves to FF1.</p>
+  <ul>
+    <li><b>Why it disrupts the plan:</b> it cuts the hallway in two. R2 and R5 can only be reached from the west, R3
+    and R6 only from the east. FF2's way to R5 is gone, so FF1 now has four rooms and FF2 two.</li>
+    <li><b>By hand</b> (test 18), with e, c, d, s, r<sub>end</sub>, r<sub>mid</sub> from 2g: FF1 finishes rooms at
+    e + c, e + 2c + d + r<sub>end</sub>, e + 3c + d + s + 2r<sub>end</sub>, e + 4c + 2d + s + 2r<sub>end</sub> +
+    r<sub>mid</sub>; FF2 at e + c and e + 2c + d + r<sub>end</sub>.</li>
+  </ul>
+  <div class="formula"><span class="eq">H = ω × (sum of the six finish times) ÷ 60 = 0.569      T = FF1's last finish + r<sub>mid</sub> + 10/u = 197.0 s</span></div>
+  <table>
+    <tr><th>Figure 1, piece blocked</th><th>Original plan kept as is</th><th class="n">H</th><th class="n">T</th><th>Verdict</th></tr>
+    <tr><td>Nothing</td><td></td><td class="n">0.527</td><td class="n">152.3 s</td><td></td></tr>
+    <tr><td>J1–J2 or J2–J3 (middle)</td><td>impossible</td><td class="n">0.569 (+8%)</td><td class="n">197.0 s (+29%)</td><td><b>meaningful</b></td></tr>
+    <tr><td>EW–J1 or J3–EE (by an exit)</td><td>impossible</td><td class="n">0.543 (+3%)</td><td class="n">161.8 s (+6%)</td><td>minor</td></tr>
+  </table>
+  <p><b>The point for the report:</b> blocking a piece next to an exit also breaks the plan, but both firefighters
+  just enter at the other exit and lose only 6%. What matters is not whether a piece is in the way, but whether
+  blocking it <b>splits the work unevenly</b>. With one firefighter, J2–J3 blocked leaves no plan from inside; with
+  the outside path, T = 336.8 s (+18%) and H = 1.020 (+11%).</p>
+
+  <h4>Scan of the example scenarios (every piece blocked in turn)</h4>
+  <table>
+    <tr><th>Scenario</th><th>Most disruptive piece</th><th class="n">Effect</th><th>Verdicts</th></tr>
+    <tr><td>Daycare</td><td>between the kitchen and infant room doors, next to the west exit</td><td class="n">H +122%, T +140%</td><td>7 meaningful, 1 minor</td></tr>
+    <tr><td>School wing</td><td>between Classroom 4 and the nurse's office, next to the east exit</td><td class="n">H +54%, T +59%</td><td>7 meaningful</td></tr>
+    <tr><td>Office and labs</td><td>floor 1, between offices O11 and O12</td><td class="n">H +4%, T +11%</td><td>1 meaningful, 13 minor</td></tr>
+    <tr><td>Warehouse</td><td>between Warehouse B and the break room</td><td class="n">H +27%, T +41%</td><td>3 meaningful, 4 minor</td></tr>
+  </table>
+  <p class="small">The daycare result is the strongest: the eight infants are carried out through the west exit. Block
+  the hallway between the infant room and that exit, and every carry-out trip goes the long way to the east exit at
+  carrying speed.</p>
+</div>
+
+<div class="page">
+  <h3>2j. Assumptions and weaknesses</h3>
   <div class="two">
   <div>
   <h4>Assumptions (the group must confirm)</h4>
@@ -667,6 +767,8 @@ streamlit run visualizer.py</pre></div>
     <li>The 10% rule for team size.</li>
     <li>Carry-out: only people who can't leave are carried, q = 1 / 2 / 3 per trip, round trips back to the same
     door, and a room counts as reached when its search ends.</li>
+    <li>A blocked piece is known before the sweep, stays blocked, and can't be used at all. “Meaningful” uses the
+    10% line. Walking around the outside is off unless switched on.</li>
   </ol>
   </div>
   <div>
@@ -680,6 +782,8 @@ streamlit run visualizer.py</pre></div>
     <li>H keeps growing in a straight line even after a room has become unsurvivable.</li>
     <li>The fast method has no proof of being best for big buildings, and the lower bounds are loose.</li>
     <li>Every parameter is a placeholder until Person 1 freezes the sheet.</li>
+    <li>A blockage found halfway through the sweep, or a hallway that is only narrowed, is not modeled. The outside
+    path is a rough rectangle.</li>
   </ul>
   <h4>Not modeled yet (Requirement 4 candidates)</h4>
   <ul class="small">
@@ -696,12 +800,13 @@ streamlit run visualizer.py</pre></div>
   <table>
     <tr><th style="width:32%">File</th><th>What it is</th></tr>
     <tr><td><code>visualizer.py</code></td><td>The web page. It only displays; all math is in <code>basic_model.py</code>.</td></tr>
-    <tr><td><code>basic_model.py</code></td><td>The model: steps 1–6, both planners, team size, smoke, sensitivity, the 17 tests.</td></tr>
+    <tr><td><code>basic_model.py</code></td><td>The model: steps 1–6, both planners, team size, smoke, sensitivity, blocked hallways, the 23 tests.</td></tr>
     <tr><td><code>examples.py</code></td><td>The five “realistic scenario” buildings (made-up layouts, typical sizes).</td></tr>
     <tr><td><code>docs/basic_model.md</code></td><td>The math write-up (the same content as Part 2, in more detail).</td></tr>
     <tr><td><code>data/template_building.xlsx</code></td><td>Building template (Figure 1) with instructions.</td></tr>
     <tr><td><code>data/test_building_two_floor.xlsx</code></td><td>The made-up two-floor test building.</td></tr>
     <tr><td><code>sweep_model.py</code>, <code>docs/model.md</code></td><td>The earlier, larger two-pass model, kept as a source for Requirement 4 extensions.</td></tr>
+    <tr><td><code>rust_app/</code></td><td>Optional desktop app (Rust) for the earlier two-pass model, not the basic model. Needs Rust installed; see its README.</td></tr>
     <tr><td><code>AI_LOG.md</code></td><td>Log of AI use, for the AI Use Statement.</td></tr>
     <tr><td><code>docs/report_plan.md</code>, <code>docs/tasks.md</code></td><td>Report outline and who does what.</td></tr>
   </table>
