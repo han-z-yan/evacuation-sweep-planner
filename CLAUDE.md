@@ -13,7 +13,7 @@ A five-person high-school modeling project for MAT690 Mathematical Modeling (Dr.
 - The course allows and encourages AI for modeling, research, code and writing (`reference/course_expectations.md`).
 - Every use must be acknowledged. After each piece of work, append an entry to `AI_LOG.md`: date, what was asked, what you produced, how it was checked.
 - Each student is assessed afterward **without AI** and must explain all the math. So explain every change in plain language, keep code readable and commented, and do not add math that is not written up in `docs/model.md` or `docs/basic_model.md`.
-- Never present a placeholder number as a sourced fact. Parameters marked "placeholder" are waiting on Person 1.
+- Never present a placeholder number as a sourced fact. Since Dec 13 the parameters are researched (Person 1); rows marked "modeling choice" have no source.
 - Grading looks at: justified assumptions, appropriate math, correct calculations, understanding of results, recognized weaknesses, ability to adapt the model, and a coherent report.
 
 ## Current scope (decided Dec 4)
@@ -22,7 +22,9 @@ Work on **`basic_model.py`** (write-up `docs/basic_model.md`), not the full two-
 
 Built and approved by the user on Dec 4: (1) stairs and multiple floors, (2) room types and occupants, (3) a fast method for big buildings (greedy + small changes + restarts, with lower bounds), (4) the best number of firefighters and starting points with the group's 10% rule, (5) a harm score: the goal is **minimize harm H, then T**. Added Dec 7 (approved by the user): (6) carrying out people who cannot leave on their own, as an expected round-trip time per room (`carry=True` by default). Added Dec 8 (approved by the user, items 1–5 of the blocked-hallway plan): (7) blocked hallway pieces (`blocked=` in `plan_sweep`, or a `blocked` column in the edges tab), split buildings and cut-off rooms handled, `compare_blockage()` with the meaningful-disruption verdict, `blockage_scan()`, and an optional path around the outside between exits (`outside=True`, off by default). Not yet chosen: redundancy (second check), hazard extensions (spreading fire, communication failure), sensors. **Ask the user before adding features**: they approve the feature list first.
 
-Run: `python basic_model.py` (23 tests, then tables and charts to `output_basic/`, a few seconds). A correct run prints `All basic-model tests passed.`, then `Figure 1, clear air, no carry-out: fastest T = 146.7 s; least harm H = 0.518 with T = 146.7 s; together T = 183.3 s` and `Figure 1, clear air, with carry-out: least harm H = 0.527 with T = 152.3 s` and `Figure 1, J2-J3 blocked: least harm H = 0.569 with T = 197.0 s (+29% T, +8% H: meaningful)`.
+Run: `python basic_model.py` (24 tests: 1 to 23 on the OLD placeholder values frozen in `TEST_PARAM_ROWS`, test 24 on the researched values, then tables and charts to `output_basic/`, a few seconds). A correct run prints `All basic-model tests passed.`, then `Figure 1, clear air, no carry-out: fastest T = 146.7 s; least harm H = 0.518 with T = 146.7 s; together T = 183.3 s` and `Figure 1, clear air, with carry-out: least harm H = 0.527 with T = 152.3 s` and `Figure 1, J2-J3 blocked: least harm H = 0.569 with T = 197.0 s (+29% T, +8% H: meaningful)`. Those three lines are the old-value hand checks; the next lines give the new-value Figure 1 hand solution (`T = ... = 1109.6 s;  H = 3.096`).
+
+Parameters (Dec 13, 2026): Person 1's researched values are now `PARAM_ROWS` (status column in `data/parameters.xlsx`: sourced or modeling choice). Every number in the report comes from `make_new_results.py` → `docs/new_results_2026-12-13.md`. Old placeholder outputs are in `output_basic_placeholders_2026-12-13/`.
 
 Visualizer (only the user uses it, on this Mac): `.venv/bin/streamlit run visualizer.py`. Layouts come in as **format A** workbooks (tabs nodes, edges, rooms; see `docs/basic_model.md` and `data/template_building.xlsx`). `data/test_building_two_floor.xlsx` is a made-up test building, not building 2 or 3.
 
@@ -60,7 +62,7 @@ Full formulas, the Figure 1 hand solution, the proof and the open modeling choic
 | `requirements.txt` | pandas, networkx, matplotlib, openpyxl. |
 | `data/building1a_alarm.xlsx` | Figure 1, alarm only, two single units. |
 | `data/building1b_fire.xlsx` | Figure 1, fire in the north-east office, one pair. |
-| `data/parameters.xlsx` | Placeholder parameters with low and high values. |
+| `data/parameters.xlsx` | Researched parameters (Dec 13) with low and high values and a status column. |
 | `expected_output/` | What a correct `python sweep_model.py` run writes to `output/`. |
 | `docs/model.md` | Formulas, hand solution, proof, bounds, choices to confirm, findings. |
 | `docs/report_plan.md` | Report outline, page budget, owners, teacher's rules, schedule. |

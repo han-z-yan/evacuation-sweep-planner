@@ -1,6 +1,6 @@
 # The sweep model (Requirements 2 and 3)
 
-Written Dec 4, 2026; carrying people out added Dec 7; blocked hallways added Dec 8. Code: `basic_model.py`. Visualizer: `visualizer.py`. All numbers use placeholder parameters until Person 1 freezes the sheet.
+Written Dec 4, 2026; carrying people out added Dec 7; blocked hallways added Dec 8. Code: `basic_model.py`. Visualizer: `visualizer.py`. Parameters: Person 1's researched values since Dec 13, 2026 (see the next section). The Results and Hand solutions sections further down still show the OLD placeholder numbers that tests 1 to 23 check; the new numbers are in `docs/new_results_2026-12-13.md`.
 
 ## Scope
 
@@ -15,6 +15,16 @@ Carrying out people who cannot leave on their own is in the model as an **expect
 A **blocked hallway** found just before the sweep (Requirement 4's twist) is handled by taking that piece out of the network and re-planning (added Dec 8; see "Blocked hallways" below).
 
 Not in the model yet: a second check of each room (redundancy), smoke or fire that changes during the sweep, communication failure, and sensors. The full model (`docs/model.md`, `sweep_model.py`) already works some of these out. They are candidates for Requirement 4.
+
+## Researched parameters (Dec 13, 2026)
+
+Person 1 froze the researched values on Dec 13; they are `PARAM_ROWS` in `basic_model.py` and `data/parameters.xlsx` (column `status`: sourced or modeling choice). The old placeholders are kept as `TEST_PARAM_ROWS` so tests 1 to 23 still check the old hand formulas; test 24 redoes Figure 1 with the new values.
+
+**Search speed conversion (show this by hand).** The source gives a bare searching RATE in seconds per square meter of floor: 11.7 s/m² (range 4.8 to 36.4 s/m²). It does not include opening or marking the door (those are t_door and t_mark) or smoke (the smoke rules still apply on top). Our formula needs a speed v_s in m/s. A searcher covering a strip of width w at speed v_s clears w × v_s m² each second, so seconds per m² = 1 ÷ (w × v_s), and v_s = 1 ÷ (w × seconds per m²). With the 2 m office strip: v_s = 1 ÷ (2 × 11.7) = 0.043 m/s. The ends swap, because more seconds per m² means a slower searcher: 36.4 s/m² is the LOW speed (0.014 m/s) and 4.8 s/m² the HIGH speed (0.105 m/s).
+
+**Other notes.** v_stair (0.13 m/s) is along the slope, without gear; the gear factor g still multiplies it. a_preschool (0.005) is lower than a_adult (0.012): this comes from Person 1's source and is kept; the report gives a one-line reason (Person 1 supplies it). There is no t0 row: each building keeps its own start time (Figure 1 180 s, building 2 120 s, building 3 300 s). Fixed modeling choices (no source, no range unless stated): a_infant 1, kappa_adult 1, kappa_child 2 (range 1 to 3 kept for the sensitivity analysis), q_adult 1, w_office 2, w_daycare 1, w_lab 2, w_warehouse 3, w_min 1, vis_smoke 10, near_m 10.
+
+**Figure 1 by hand with the new values (test 24).** u = 1.2 × 0.75 = 0.9 m/s. Office c = 8 + 30 ÷ (2 × 0.043) + 3 = 359.84 s. F = Φ((180 − 165) ÷ 71) = Φ(0.211) = 0.5837; p = 0.012 + 0.988 × (1 − 0.5837) = 0.4233; n = 2p = 0.8467; D = 20 min, so ω = 0.8467 ÷ 20 = 0.04233 people per minute. Carry-out: 0.012 × 2 = 0.024 trips; end office r = 0.024 × (6.5 ÷ 0.2 + 6.5 ÷ 0.9) = 0.953 s, middle office r = 0.024 × (10 ÷ 0.2 + 10 ÷ 0.9) = 1.467 s. Same plan as before (each firefighter does end office, across the hall, middle office): finish times 367.1, 729.1, 1095.1 s (no carry-out). T = 24 ÷ 0.9 + 3 × 359.84 + 2 × 0.953 + 1.467 = 1109.6 s; H = 0.04233 × 2 × (3e + 6c + 2d + s + 3 r_end) ÷ 60 = 3.096. Without carry-out: T = 1106.2 s, H = 3.092. Trying all 15,120 plans agrees.
 
 ## Assumptions
 
@@ -35,7 +45,7 @@ Not in the model yet: a second check of each room (redundancy), smoke or fire th
    - **Share of people who cannot leave unaided:** all infants, some preschoolers, few adults.
    - **Vulnerability:** children count double.
 8. **Who is still inside.** Able occupants start leaving after a pre-evacuation delay that follows a bell curve (NIST TN 1624: mean 165 s, spread 71 s). People who cannot leave unaided stay. Each person acts independently. The sweep starts t0 = 180 s after the alarm (placeholder).
-9. **Danger.**
+9. **Danger.** D (minutes until unsurvivable) is counted from the START OF THE SWEEP, not from the alarm.
    - **Hazard room:** becomes unsurvivable after D_origin minutes.
    - **Nearby rooms:** rooms whose door is within near_m (10 m walking) of the hazard room's door get D_near.
    - **All other rooms:** D_far.

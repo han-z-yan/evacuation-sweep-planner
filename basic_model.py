@@ -51,10 +51,57 @@ import pandas as pd
 # %% [markdown]
 # ## Parameters
 #
-# The same placeholder values and low/high ranges as `data/parameters.xlsx`.
+# Researched values from Person 1 (Aarti), frozen Dec 13, 2026, with their low and high
+# values for the sensitivity analysis. Aarti holds the source for each "sourced" row.
+# The rows marked "choice" are fixed modeling choices with no source (see SOURCED below).
+# The same values are in `data/parameters.xlsx`.
+#
+# Search speed v_s: the source gives a searching RATE in seconds per square meter of floor
+# (baseline 11.7 s/m2, range 4.8 to 36.4 s/m2), for bare searching (no door opening or
+# marking, no smoke). Our model needs a speed in m/s, so with the 2 m office strip width:
+# v_s = 1 / (2 x seconds per m2). 11.7 s/m2 -> 0.043 m/s. The ends swap: 36.4 s/m2 is the
+# LOW speed (0.014 m/s), 4.8 s/m2 the HIGH speed (0.105 m/s).
 
 # %%
 PARAM_ROWS = [
+    # symbol, baseline, low, high, unit, meaning
+    ("v", 1.2, 1.0, 1.36, "m/s", "walking speed in clear air, without gear"),
+    ("v_stair", 0.13, 0.067, 0.25, "m/s", "speed on stairs, along the slope, without gear"),
+    ("g", 0.75, 0.66, 0.82, "-", "gear factor: gear slows walking to this share"),
+    ("k_smoke", 0.5, 0.4, 0.84, "-", "smoke factor: smoke slows walking to this share"),
+    ("vis_smoke", 10.0, None, None, "m", "visibility below which the air counts as smoky"),
+    ("w_office", 2.0, 1.5, 3.0, "m", "search strip width: office, kitchen, classroom"),
+    ("w_daycare", 1.0, 0.75, 1.5, "m", "search strip width: infant and preschool rooms"),
+    ("w_warehouse", 3.0, 2.0, 4.0, "m", "search strip width: warehouse, storage"),
+    ("w_lab", 2.0, 1.5, 3.0, "m", "search strip width: lab"),
+    ("w_min", 1.0, None, None, "m", "narrowest search strip, in the thickest smoke"),
+    ("v_s", 0.043, 0.014, 0.105, "m/s", "search speed: how fast a searcher moves while searching"),
+    ("t_door", 8.0, 4.0, 15.0, "s", "time to open a door"),
+    ("t_mark", 3.0, 2.0, 7.0, "s", "time to mark a door as cleared"),
+    ("delay_mean", 165.0, 30.0, 220.0, "s", "pre-evacuation delay, mean"),
+    ("delay_sd", 71.0, None, None, "s", "pre-evacuation delay, spread (standard deviation)"),
+    ("a_adult", 0.012, 0.003, 0.06, "-", "share who cannot leave unaided: adults"),
+    ("a_infant", 1.0, None, None, "-", "share who cannot leave unaided: ages 0 to 2"),
+    ("a_preschool", 0.005, 0.003, 0.10, "-", "share who cannot leave unaided: ages 3 to 6"),
+    ("kappa_adult", 1.0, None, None, "-", "vulnerability: adults"),
+    ("kappa_child", 2.0, 1.0, 3.0, "-", "vulnerability: children"),
+    ("D_origin", 5.0, 3.3, 9.9, "min", "minutes until unsurvivable: the hazard's room"),
+    ("D_near", 6.0, 4.7, 9.7, "min", "minutes until unsurvivable: rooms near the hazard"),
+    ("D_far", 20.0, 12.6, 22.0, "min", "minutes until unsurvivable: all other rooms"),
+    ("near_m", 10.0, None, None, "m", "a room is 'near' the hazard if its door is this close (walking)"),
+    ("v_carry", 0.2, 0.1, 0.3, "m/s", "speed when carrying someone out"),
+    ("q_adult", 1.0, None, None, "people", "people one firefighter carries per trip: adults"),
+    ("q_preschool", 1.0, 1.0, 2.0, "people", "people one firefighter carries per trip: ages 3 to 6"),
+    ("q_infant", 2.0, 1.0, 5.0, "people", "people one firefighter carries per trip: ages 0 to 2"),
+]
+# Rows with a researched source (Person 1). Every other row is a fixed modeling choice.
+SOURCED = {"v", "v_stair", "g", "k_smoke", "v_s", "t_door", "t_mark", "delay_mean", "delay_sd",
+           "a_adult", "a_preschool", "D_origin", "D_near", "D_far", "v_carry", "q_preschool", "q_infant"}
+
+# The OLD placeholder values (before Dec 13). Tests 1 to 23 check hand formulas that were
+# worked out with these numbers, so the tests run on this frozen copy (TEST_P) and keep
+# proving that the code matches the hand math. Test 24 redoes Figure 1 with the new values.
+TEST_PARAM_ROWS = [
     # symbol, baseline, low, high, unit, meaning
     ("v", 1.2, 1.0, 1.4, "m/s", "walking speed in clear air, without gear"),
     ("v_stair", 0.5, 0.4, 0.7, "m/s", "speed on stairs, along the slope, without gear"),
@@ -85,6 +132,8 @@ PARAM_ROWS = [
     ("q_preschool", 2.0, 1.0, 3.0, "people", "people one firefighter carries per trip: ages 3 to 6"),
     ("q_infant", 3.0, 2.0, 4.0, "people", "people one firefighter carries per trip: ages 0 to 2"),
 ]
+TEST_P = dict((row[0], row[1]) for row in TEST_PARAM_ROWS)
+
 PARAMS = pd.DataFrame(PARAM_ROWS, columns=["symbol", "baseline", "low", "high", "unit", "meaning"])
 P = dict(zip(PARAMS.symbol, PARAMS.baseline))
 
@@ -1475,6 +1524,7 @@ def plot_what_if(table, metric="T_change_pct", title=None, top=12):
 
 # %%
 def run_tests():
+    P = TEST_P          # tests 1 to 23 use the frozen old values (see TEST_PARAM_ROWS)
     B = figure1()
 
     # Tests 1 to 13 check the model WITHOUT carrying people out (carry=False), so they
@@ -1684,12 +1734,41 @@ def run_tests():
                 plan_key(fa["scenario"], fa["starts"], fa["routes"], goal)
             assert ex_["bounds"]["H"] <= ex_["H"] + 1e-9 and ex_["bounds"]["T"] <= ex_["T"] + 1e-9
 
+    # Test 24: Figure 1 by hand with the NEW researched values (Dec 13), carry-out on.
+    # u = 1.2 x 0.75 = 0.9 m/s. Office: c = 8 + 30/(2 x 0.043) + 3 = 359.84 s.
+    # F = phi((180 - 165)/71) = 0.5837; p = 0.012 + 0.988 x (1 - F) = 0.4233; n = 2p = 0.8467;
+    # D = 20 min (alarm only), so urgency w = 1 x 0.8467 / 20 = 0.04233 people per minute.
+    # Carry-out (2 adults, a = 0.012, q = 1, so 0.024 trips): end office 0.024 x (6.5/0.2 + 6.5/0.9)
+    # = 0.953 s; middle office 0.024 x (10/0.2 + 10/0.9) = 1.467 s.
+    # Same plan as Test 17 (split by end), same formulas:
+    # T = 24/u + 3c + 2 r_end + r_mid;  H = w x 2 x (3e + 6c + 2d + s + 3 r_end) / 60.
+    PN = dict(zip(PARAMS.symbol, PARAMS.baseline))
+    uN, cN = 1.2 * 0.75, 8 + 30 / (2 * 0.043) + 3
+    assert abs(walking_speed(PN, CLEAR_AIR) - uN) < 1e-12 and abs(room_time(PN, 30, CLEAR_AIR) - cN) < 1e-9
+    FN = phi(15 / 71)
+    wN = 2 * (0.012 + 0.988 * (1 - FN)) / 20
+    eN, dN, sN = 6.5 / uN, 2 / uN, 5.5 / uN
+    rN_end, rN_mid = 0.024 * (6.5 / 0.2 + 6.5 / uN), 0.024 * (10 / 0.2 + 10 / uN)
+    SN = build(B, PN)
+    assert abs(SN.omega["R1"] - wN) < 1e-12 and abs(SN.rescue["R1"] - rN_end) < 1e-12 \
+        and abs(SN.rescue["R2"] - rN_mid) < 1e-12
+    hand_TN = 24 / uN + 3 * cN + 2 * rN_end + rN_mid
+    hand_HN = wN * 2 * (3 * eN + 6 * cN + 2 * dN + sN + 3 * rN_end) / 60
+    best_N = plan_sweep(B, PN, goal="harm", method="exhaustive")
+    assert best_N["routes"] == [["R1", "R4", "R2"], ["R3", "R6", "R5"]]
+    assert abs(best_N["H"] - hand_HN) < 1e-9 and abs(best_N["T"] - hand_TN) < 1e-9
+
     print("All basic-model tests passed.")
     print(f"Figure 1, clear air, no carry-out: fastest T = {best_T['T']:.1f} s; least harm H = {best_H['H']:.3f} "
           f"with T = {best_H['T']:.1f} s; together T = {30 / 0.9 + 150:.1f} s")
     print(f"Figure 1, clear air, with carry-out: least harm H = {best_C['H']:.3f} with T = {best_C['T']:.1f} s")
     print(f"Figure 1, J2-J3 blocked: least harm H = {new['H']:.3f} with T = {new['T']:.1f} s "
           f"({blk['T_change_pct']:+.0f}% T, {blk['H_change_pct']:+.0f}% H: {blk['verdict']})")
+    print("(Tests 1 to 23 and the three lines above use the OLD placeholder values, frozen in TEST_P.)")
+    print("Figure 1 by hand, NEW values (Test 24): u = 0.9 m/s; c = 8 + 30/(2 x 0.043) + 3 = "
+          f"{cN:.2f} s; F = {FN:.4f}; n = {2 * (0.012 + 0.988 * (1 - FN)):.4f}; w = {wN:.5f}/min; "
+          f"r_end = {rN_end:.3f} s; r_mid = {rN_mid:.3f} s")
+    print(f"  T = 24/0.9 + 3c + 2 r_end + r_mid = {hand_TN:.1f} s;  H = {hand_HN:.3f}  (matches trying all 15,120 plans)")
 
 # %% [markdown]
 # ## Demo run

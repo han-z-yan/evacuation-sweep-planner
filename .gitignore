@@ -15,3 +15,10 @@ reference/
 # Rust build output
 rust_app/target/
 building.json
+
+# Kept local only: team Google Doc backups (teammates' drafts and comments), the
+# original building sheets as sent, old placeholder-value outputs, generated HTML
+docs/google_doc_backup_*/
+data/alyssa_original/
+output_basic_placeholders_*/
+docs/study_guide_source.html
